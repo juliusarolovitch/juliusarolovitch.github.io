@@ -1,0 +1,135 @@
+---
+import katex from 'katex';
+import { diagrams } from './diagrams';
+interface Props { kind: keyof typeof diagrams }
+const { kind } = Astro.props;
+const diagram = diagrams[kind];
+const id = `dreamer-${kind}`;
+---
+
+<figure class="dreamer-stepper" data-dreamer-stepper aria-labelledby={`${id}-title`}>
+  <div class="figure-heading">
+    <span id={`${id}-title`}>{diagram.title}</span>
+    <span class="step-count" data-count aria-hidden="true">1 / {diagram.steps.length}</span>
+  </div>
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label={`${diagram.title} diagram; scroll horizontally on small screens`}>
+    <svg viewBox="0 0 760 415" role="img" aria-labelledby={`${id}-svg-title ${id}-desc`}>
+      <title id={`${id}-svg-title`}>{diagram.title}</title>
+      <desc id={`${id}-desc`}>{diagram.description}</desc>
+      <defs>
+        <marker id={`${id}-arrow`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10z" fill="currentColor" />
+        </marker>
+      </defs>
+      {diagram.edges.map((edge) => (
+        <g data-stage={edge.stage} class="edge">
+          <path d={edge.path} fill="none" stroke="currentColor" stroke-width="1.7" stroke-dasharray={edge.dashed ? '5 5' : undefined} marker-end={`url(#${id}-arrow)`} />
+          {edge.label && <text x={edge.x} y={edge.y} text-anchor="middle" class="edge-label">{edge.label}</text>}
+        </g>
+      ))}
+      {diagram.nodes.map((node) => (
+        <g data-stage={node.stage} class={`node ${node.color}`}>
+          <rect x={node.x} y={node.y} width={node.w} height="64" rx="3" />
+          <text x={node.x + node.w / 2} y={node.y + 25} text-anchor="middle" class="node-label">{node.label}</text>
+          <text x={node.x + node.w / 2} y={node.y + 47} text-anchor="middle" class="node-detail">{node.detail}</text>
+        </g>
+      ))}
+    </svg>
+  </div>
+  <p class="scroll-hint">Scroll sideways to follow the full diagram.</p>
+  <div class="step-explanation" aria-live="polite" aria-atomic="true">
+    {diagram.steps.map((step, i) => (
+      <div data-explanation hidden={i !== 0}>
+        <p class="step-title">{step.title}</p>
+        <p class="step-copy">{step.text}</p>
+        <div class="step-math" set:html={katex.renderToString(step.math, { displayMode: true })} />
+      </div>
+    ))}
+  </div>
+  <div class="step-controls" hidden data-step-controls>
+    <button type="button" data-prev disabled aria-label={`Previous step: ${diagram.title}`}>Prev</button>
+    <div class="step-dots" aria-hidden="true">
+      {diagram.steps.map((_, i) => <span data-dot class:list={{ selected: i === 0 }} />)}
+    </div>
+    <button type="button" data-next aria-label={`Next step: ${diagram.title}`}>Next</button>
+  </div>
+  <figcaption>{diagram.caption}</figcaption>
+  <noscript><p>The full diagram is shown. Enable JavaScript to walk through it step by step.</p></noscript>
+</figure>
+
+<script>
+  for (const root of document.querySelectorAll<HTMLElement>('[data-dreamer-stepper]')) {
+    const explanations = [...root.querySelectorAll<HTMLElement>('[data-explanation]')];
+    const prev = root.querySelector<HTMLButtonElement>('[data-prev]')!;
+    const next = root.querySelector<HTMLButtonElement>('[data-next]')!;
+    const count = root.querySelector<HTMLElement>('[data-count]')!;
+    let step = 0;
+    const render = () => {
+      root.querySelectorAll<SVGElement>('[data-stage]').forEach((part) => {
+        const stage = Number(part.dataset.stage);
+        part.classList.toggle('future', stage > step);
+        part.classList.toggle('current', stage === step);
+      });
+      explanations.forEach((panel, i) => { panel.hidden = i !== step; });
+      root.querySelectorAll('[data-dot]').forEach((dot, i) => dot.classList.toggle('selected', i === step));
+      prev.disabled = step === 0;
+      next.disabled = step === explanations.length - 1;
+      count.textContent = `${step + 1} / ${explanations.length}`;
+    };
+    prev.addEventListener('click', () => { step = Math.max(0, step - 1); render(); });
+    next.addEventListener('click', () => { step = Math.min(explanations.length - 1, step + 1); render(); });
+    root.querySelector<HTMLElement>('[data-step-controls]')!.hidden = false;
+    render();
+  }
+</script>
+
+<style>
+  .dreamer-stepper { margin: 3rem 0; }
+  .figure-heading { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.9rem; font-weight: 600; border-bottom: 1px solid var(--line); padding-bottom: 0.8rem; }
+  .step-count { color: var(--muted); font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .diagram-scroll { overflow-x: auto; margin: 1.3rem 0 0.6rem; }
+  svg { display: block; width: 100%; min-width: 700px; height: auto; overflow: visible; }
+  .scroll-hint { display: none; }
+  .edge { color: var(--muted); }
+  .edge-label { fill: var(--muted); font-size: 13px; }
+  .node { --node-fill: #eff4f5; --node-stroke: #89a5af; }
+  .observation { --node-fill: #f9e5bd; --node-stroke: #b28a47; }
+  .memory { --node-fill: #d7f0f5; --node-stroke: #6b9eaa; }
+  .latent { --node-fill: #dcecd7; --node-stroke: #7ca06c; }
+  .policy { --node-fill: #e9dff5; --node-stroke: #a087bf; }
+  .reward { --node-fill: #f8ded5; --node-stroke: #b98576; }
+  .node rect { fill: var(--node-fill); stroke: var(--node-stroke); stroke-width: 1.2; }
+  .node text { fill: #263238; font-family: var(--sans); }
+  .node-label { font-size: 15px; font-weight: 600; }
+  .node-detail { font-size: 13px; }
+  [data-stage] { transition: opacity 220ms ease; }
+  .future { opacity: 0.12; }
+  .current rect { stroke-width: 2; }
+  .step-explanation { min-height: 12rem; padding: 0.5rem 0 0; }
+  .step-title { font-weight: 600; font-size: 1rem; margin: 0 0 0.35rem; }
+  .step-copy { font-size: 0.96rem; line-height: 1.7; margin: 0; }
+  .step-math { font-size: 0.88rem; overflow-x: auto; }
+  .step-controls { display: grid; grid-template-columns: 1fr auto 1fr; gap: 1rem; align-items: center; margin: 0.6rem 0 1rem; }
+  .step-controls[hidden] { display: none; }
+  button { cursor: pointer; background: transparent; border: 1px solid #aa9bc4; border-radius: 3px; color: var(--link); font: inherit; font-size: 0.9rem; min-height: 42px; padding: 0.35rem 1rem; }
+  button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  button:disabled { color: var(--muted); border-color: var(--line); opacity: 0.5; cursor: default; }
+  button:focus-visible, .diagram-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  .step-dots { display: flex; gap: 7px; }
+  .step-dots span { width: 5px; height: 5px; background: var(--line); border-radius: 50%; }
+  .step-dots .selected { background: var(--accent); }
+  figcaption { text-align: center; font-size: 0.85rem; font-style: italic; line-height: 1.6; color: var(--muted); }
+  @media (prefers-color-scheme: dark) {
+    .node rect { fill: color-mix(in srgb, var(--node-fill) 18%, #141619); }
+    .node text { fill: var(--fg); }
+  }
+  @media (prefers-reduced-motion: reduce) { [data-stage] { transition: none; } }
+  @media (max-width: 740px) {
+    .scroll-hint { display: block; font-size: 0.8rem; color: var(--muted); margin: 0 0 1rem; }
+  }
+  @media (max-width: 600px) {
+    .step-explanation { min-height: 15rem; }
+    .figure-heading { font-size: 0.85rem; }
+    .step-dots { gap: 5px; }
+  }
+</style>

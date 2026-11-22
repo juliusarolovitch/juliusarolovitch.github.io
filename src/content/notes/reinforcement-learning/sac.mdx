@@ -15,28 +15,38 @@ It also changes the objective itself, adding a reward for acting randomly.
 Its on-policy counterpart is [proximal policy optimization](/notes/reinforcement-learning/ppo/).
 
 Terms such as Q-function, replay buffer,
-off-policy and entropy are defined in [useful definitions](/notes/reinforcement-learning/useful-definitions/).
-We use the same Markov decision process notation as in [reward functions](/notes/reinforcement-learning/reward-functions/): states $s_t$,
-actions $a_t$, rewards $R_t$, discount $\gamma$, and objective $J(\pi) = \mathbb{E}_\pi\big[\sum_t \gamma^t R_t\big]$.
+off-policy and entropy are defined in [useful
+definitions](/notes/reinforcement-learning/useful-definitions/).
+We use the same Markov decision process notation as in [reward
+functions](/notes/reinforcement-learning/reward-functions/): states $s_t$,
+actions $a_t$, rewards $R_t$, discount $\gamma$, and objective
+$J(\pi) = \mathbb{E}_\pi\big[\sum_t \gamma^t R_t\big]$.
 
 ## Notation
 
 - $\pi_\theta(a \mid s)$ is the policy with parameters $\theta$.
-- $Q_{\phi_1}$ and $Q_{\phi_2}$ are two independent Q-networks with parameters $\phi_1$ and $\phi_2$.
+- $Q_{\phi_1}$ and $Q_{\phi_2}$ are two independent Q-networks with parameters $\phi_1$ and
+  $\phi_2$.
 - $Q_{\bar\phi_1}$ and $Q_{\bar\phi_2}$ are their target networks,
   with slowly updated parameters $\bar\phi_1$ and $\bar\phi_2$.
-- $\mathcal{D}$ is the replay buffer of transitions $(s, a, R, s', d)$, where $d = 1$ if $s'$ is terminal.
+- $\mathcal{D}$ is the replay buffer of transitions $(s, a, R, s', d)$, where $d = 1$ if $s'$ is
+  terminal.
 - $\alpha \gt 0$ is the **temperature**, which weights entropy against reward.
-- $\mathcal{H}\big(\pi(\cdot \mid s)\big) = \mathbb{E}_{a \sim \pi}\big[-\log \pi(a \mid s)\big]$ is the policy's entropy at $s$.
+- $\mathcal{H}\big(\pi(\cdot \mid s)\big) = \mathbb{E}_{a \sim \pi}\big[-\log \pi(a \mid s)\big]$ is
+  the policy's entropy at $s$.
 
 <Aka>
 
-The soft actor-critic paper swaps the letters used here: it writes the policy as $\pi_\phi$ and the Q-networks as $Q_\theta$, with targets $Q_{\bar\theta}$.
-The first version of soft actor-critic also trained a separate state-value network $V_\psi$ with target $V_{\bar\psi}$;
+The soft actor-critic paper swaps the letters used here: it writes the policy as $\pi_\phi$ and the
+Q-networks as $Q_\theta$, with targets $Q_{\bar\theta}$.
+The first version of soft actor-critic also trained a separate state-value network $V_\psi$ with
+target $V_{\bar\psi}$;
 the current version removed it.
-The replay buffer is also $\mathcal{B}$, and the target networks are also $\phi_{\text{targ}}$ or $\phi'$.
+The replay buffer is also $\mathcal{B}$, and the target networks are also $\phi_{\text{targ}}$ or
+$\phi'$.
 The target entropy $\bar{\mathcal H}$ is also written $\mathcal{H}_0$.
-The soft actor-critic paper writes the state distribution of the buffer as $\mathcal{D}$ and the state marginal of the policy as $\rho_\pi$.
+The soft actor-critic paper writes the state distribution of the buffer as $\mathcal{D}$ and the
+state marginal of the policy as $\rho_\pi$.
 
 </Aka>
 
@@ -50,18 +60,21 @@ J(\pi) = \mathbb{E}_{\tau \sim \pi}\left[\sum_{t=0}^{\infty} \gamma^t \Big(R_t +
 $$
 
 As $\alpha \to 0$ we recover the standard objective.
-With $\alpha \gt 0$, the optimal policy is stochastic: it spreads probability over every action that is nearly as good as the best one,
+With $\alpha \gt 0$, the optimal policy is stochastic: it spreads probability over every action that
+is nearly as good as the best one,
 and commits only where one action is clearly better.
 This has three useful effects:
 
 - **Exploration** is built into the objective.
   It does not decay by accident; it decays only where the Q-values justify it.
-- **Robustness**: a policy that has learned several ways to succeed is less brittle when one of them fails.
+- **Robustness**: a policy that has learned several ways to succeed is less brittle when one of them
+  fails.
 - **Stable off-policy learning**: a stochastic policy smooths the targets of the critic.
 
 The entropy bonus is in reward units.
 If we multiply the rewards by $10$, the same $\alpha$ now means relatively less randomness.
-This is the caveat from [reward functions](/notes/reinforcement-learning/reward-functions/): with a fixed temperature,
+This is the caveat from [reward functions](/notes/reinforcement-learning/reward-functions/): with a
+fixed temperature,
 scaling the reward changes the optimal policy.
 Automatic temperature tuning, below, removes most of this problem.
 
@@ -79,7 +92,8 @@ Q^\pi(s, a) &= \mathbb{E}_{s' \sim P}\big[R(s, a, s') + \gamma\, V^\pi(s')\big].
 \end{aligned}
 $$
 
-$Q^\pi(s, a)$ contains the reward for $a$ and everything that follows, including future entropy bonuses.
+$Q^\pi(s, a)$ contains the reward for $a$ and everything that follows, including future entropy
+bonuses.
 It does not contain the entropy bonus of the current state, because $a$ has already been chosen.
 $V^\pi(s)$ adds that bonus.
 Substituting one into the other gives the **soft Bellman equation**:
@@ -96,7 +110,8 @@ The transition can come from any policy.
 ## The best policy for a given Q
 
 Suppose $Q$ is fixed.
-At a state $s$, which distribution $\pi(\cdot \mid s)$ maximizes the soft value $\mathbb{E}_{a \sim \pi}\big[Q(s, a) - \alpha \log \pi(a \mid s)\big]$?
+At a state $s$, which distribution $\pi(\cdot \mid s)$ maximizes the soft value
+$\mathbb{E}_{a \sim \pi}\big[Q(s, a) - \alpha \log \pi(a \mid s)\big]$?
 
 Define the **Boltzmann distribution** of $Q$ at temperature $\alpha$:
 
@@ -119,7 +134,8 @@ $$
 $$
 
 The first term does not depend on $\pi$.
-So maximizing the soft value is the same as minimizing the Kullback-Leibler divergence to $p$, and the maximum is $\pi = p$:
+So maximizing the soft value is the same as minimizing the Kullback-Leibler divergence to $p$, and
+the maximum is $\pi = p$:
 
 $$
 \boxed{\pi^{\text{new}}(a \mid s) \propto \exp\big(Q(s, a)/\alpha\big).}
@@ -131,17 +147,20 @@ As $\alpha \to 0$ it becomes exactly the max, and soft actor-critic becomes Q-le
 
 Alternating these two steps - evaluate $Q^\pi$ with the soft Bellman equation,
 then set $\pi \propto \exp(Q^\pi/\alpha)$ - is called **soft policy iteration**.
-With tabular values, every round improves the soft objective, and it converges to the optimal maximum-entropy policy.
+With tabular values, every round improves the soft objective, and it converges to the optimal
+maximum-entropy policy.
 Soft actor-critic is an approximate version of it with neural networks and gradient steps.
 
 The figure shows this policy for one state with five discrete actions.
 The bar heights are $\pi(a \mid s) \propto \exp(Q/\alpha)$.
-The second panel shows the policy's entropy against two dashed levels: the target $\bar{\mathcal H}$ and the maximum $\log 5$.
+The second panel shows the policy's entropy against two dashed levels: the target $\bar{\mathcal H}$
+and the maximum $\log 5$.
 
 Things to try:
 
 - Drag $\alpha$ to its minimum.
-  Almost all probability goes to $a_1$, the action with the highest $Q$, and the entropy is near zero.
+  Almost all probability goes to $a_1$, the action with the highest $Q$, and the entropy is near
+  zero.
 - Drag $\alpha$ up.
   $a_1$ and $a_2$, whose Q-values differ by only $0.3$, share probability first.
   $a_5$ gets a meaningful share only at large $\alpha$.
@@ -154,15 +173,18 @@ Things to try:
 
 ## Continuous actions: fitting the policy
 
-For continuous actions, $Z(s)$ is an intractable integral and $\exp(Q/\alpha)$ cannot be sampled directly.
-Soft actor-critic restricts the policy to a parametric family (a squashed Gaussian, below) and minimizes the Kullback-Leibler divergence to the Boltzmann distribution within that family.
+For continuous actions, $Z(s)$ is an intractable integral and $\exp(Q/\alpha)$ cannot be sampled
+directly.
+Soft actor-critic restricts the policy to a parametric family (a squashed Gaussian, below) and
+minimizes the Kullback-Leibler divergence to the Boltzmann distribution within that family.
 Dropping $\log Z(s)$, which does not depend on $\theta$, the **policy loss** is
 
 $$
 J_\pi(\theta) = \mathbb{E}_{s \sim \mathcal{D}}\Big[\mathbb{E}_{a \sim \pi_\theta(\cdot \mid s)}\big[\alpha \log \pi_\theta(a \mid s) - Q(s, a)\big]\Big].
 $$
 
-The states come from the replay buffer, but the actions are **fresh samples from the current policy**.
+The states come from the replay buffer, but the actions are **fresh samples from the current
+policy**.
 That is legitimate for an off-policy method.
 The state distribution only decides **which states** we improve the policy at;
 at each state the policy improvement step is exact.
@@ -170,7 +192,8 @@ at each state the policy improvement step is exact.
 We need the gradient of an expectation over $a \sim \pi_\theta$.
 Soft actor-critic uses the **reparameterization trick**.
 The network outputs a mean $\mu_\theta(s)$ and a standard deviation $\sigma_\theta(s)$.
-Draw noise $\xi \sim \mathcal{N}(0, I)$ and write the action as a deterministic, differentiable function of it:
+Draw noise $\xi \sim \mathcal{N}(0, I)$ and write the action as a deterministic, differentiable
+function of it:
 
 $$
 u = \mu_\theta(s) + \sigma_\theta(s) \odot \xi, \qquad a = \tanh(u),
@@ -184,7 +207,8 @@ $$
 
 The gradient flows through $Q$ into $a$, and from $a$ into $\theta$.
 The critic tells the actor directly which way to move each action dimension.
-This uses much more information per sample than the score-function gradient of [proximal policy optimization](/notes/reinforcement-learning/ppo/),
+This uses much more information per sample than the score-function gradient of [proximal policy
+optimization](/notes/reinforcement-learning/ppo/),
 which only knows whether the sampled action was better or worse than average.
 
 Unlike [proximal policy optimization](/notes/reinforcement-learning/ppo/),
@@ -217,7 +241,8 @@ $$
 $$
 
 with $\operatorname{softplus}(x) = \log(1 + e^x)$.
-Without this correction, the policy is rewarded for "entropy" that the squash removes: it can push $u$ to large magnitudes where all actions saturate at the bounds while reporting a wide Gaussian.
+Without this correction, the policy is rewarded for "entropy" that the squash removes: it can push
+$u$ to large magnitudes where all actions saturate at the bounds while reporting a wide Gaussian.
 
 ## The critic
 
@@ -238,9 +263,11 @@ $$
 
 Each piece of the target has a reason:
 
-- **The fresh $\tilde a'$**: the target describes the current policy, not the one that collected the data.
+- **The fresh $\tilde a'$**: the target describes the current policy, not the one that collected the
+  data.
   This is what lets old transitions stay useful.
-- **The minimum over two critics** (clipped double Q-learning): the policy loss looks for actions where $Q$ is high,
+- **The minimum over two critics** (clipped double Q-learning): the policy loss looks for actions
+  where $Q$ is high,
   which includes actions where $Q$ is wrongly high.
   The minimum of two independently trained estimates counteracts this overestimation.
 - **Target networks** $\bar\phi_j$: they keep the target from moving with every gradient step.
@@ -248,7 +275,8 @@ Each piece of the target has a reason:
   $\bar\phi_j \leftarrow \tau \phi_j + (1-\tau)\bar\phi_j$, with $\tau = 0.005$.
 - **$(1 - d)$**: only true termination cuts off the future.
   Time-limit truncation must store $d = 0$,
-  for the same reason as in [proximal policy optimization](/notes/reinforcement-learning/ppo/#episode-boundaries).
+  for the same reason as in [proximal policy
+  optimization](/notes/reinforcement-learning/ppo/#episode-boundaries).
 
 The policy loss uses the minimum of the two **online** critics:
 $Q(s, a) = \min_j Q_{\phi_j}(s, a)$.
@@ -256,9 +284,11 @@ $Q(s, a) = \min_j Q_{\phi_j}(s, a)$.
 ## Tuning the temperature
 
 A fixed $\alpha$ is fragile.
-Its effect depends on the reward scale, and the right amount of randomness changes during training: high at the start,
+Its effect depends on the reward scale, and the right amount of randomness changes during training:
+high at the start,
 lower once the policy has found a good behavior.
-Soft actor-critic instead fixes a **target entropy** $\bar{\mathcal H}$ and treats $\alpha$ as a Lagrange multiplier.
+Soft actor-critic instead fixes a **target entropy** $\bar{\mathcal H}$ and treats $\alpha$ as a
+Lagrange multiplier.
 
 The constrained problem is to maximize return while keeping the average entropy above the target:
 
@@ -266,7 +296,8 @@ $$
 \max_\pi\; \mathbb{E}_\pi\left[\sum_t \gamma^t R_t\right] \quad \text{subject to} \quad \mathbb{E}_{s}\Big[\mathcal{H}\big(\pi(\cdot \mid s)\big)\Big] \ge \bar{\mathcal H}.
 $$
 
-This is the same structure as the [constrained Markov decision process](/notes/reinforcement-learning/reward-functions/) in reward functions,
+This is the same structure as the [constrained Markov decision
+process](/notes/reinforcement-learning/reward-functions/) in reward functions,
 and $\alpha$ plays the role of $\lambda$.
 The policy update optimizes the Lagrangian for the current $\alpha$.
 The multiplier is updated by minimizing
@@ -290,13 +321,16 @@ The gradient has the same sign, so the behavior is the same.
 
 The default target for an $m$-dimensional continuous action is $\bar{\mathcal H} = -m$.
 A negative entropy is not an error.
-Differential entropy is negative for narrow distributions (see [useful definitions](/notes/reinforcement-learning/useful-definitions/)),
+Differential entropy is negative for narrow distributions (see [useful
+definitions](/notes/reinforcement-learning/useful-definitions/)),
 and $-m$ corresponds to a moderately narrow policy.
-For discrete actions, a fraction of the maximum, such as $0.6 \log |\mathcal{A}|$ or less, is typical.
+For discrete actions, a fraction of the maximum, such as $0.6 \log |\mathcal{A}|$ or less, is
+typical.
 
 ## The algorithm
 
-Initialize $\theta$, $\phi_1$, $\phi_2$, set $\bar\phi_j \leftarrow \phi_j$, and set $\log \alpha = 0$.
+Initialize $\theta$, $\phi_1$, $\phi_2$, set $\bar\phi_j \leftarrow \phi_j$, and set
+$\log \alpha = 0$.
 Fill $\mathcal{D}$ with a few thousand steps of uniformly random actions.
 Then for each environment step:
 
@@ -307,7 +341,8 @@ Then for each environment step:
    Take one gradient step on $J_Q(\phi_1)$ and $J_Q(\phi_2)$.
 4. **Actor step.** Sample fresh reparameterized actions at the minibatch states.
    Take one gradient step on $J_\pi(\theta)$, with the critics held fixed.
-5. **Temperature step.** Take one gradient step on $J(\alpha)$, using the log-probabilities from step 4.
+5. **Temperature step.** Take one gradient step on $J(\alpha)$, using the log-probabilities from
+   step 4.
 6. **Target update.** $\bar\phi_j \leftarrow \tau \phi_j + (1-\tau)\bar\phi_j$.
 
 For evaluation, use the deterministic action $\tanh\big(\mu_\theta(s)\big)$.
@@ -373,4 +408,5 @@ so step only the actor's parameters with it and zero the critics' gradients befo
 
 A rough rule: if environment steps are cheap and you can run thousands of simulators in parallel,
 use proximal policy optimization.
-If environment steps are expensive, as on real hardware or with slow simulators, use soft actor-critic.
+If environment steps are expensive, as on real hardware or with slow simulators, use soft
+actor-critic.

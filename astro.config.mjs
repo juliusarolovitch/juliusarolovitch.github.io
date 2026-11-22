@@ -52,6 +52,9 @@ const rehypeDarkFigures = () => (/** @type {any} */ tree) => {
 
 export default defineConfig({
   site: 'https://juliusarolovitch.github.io',
+  redirects: {
+    '/notes/reinforcement-learning/dreamer/': '/notes/reinforcement-learning/dreamer-v3/',
+  },
   markdown: {
     processor: unified({ remarkPlugins: [remarkMath], rehypePlugins: [rehypeCaptionMath, rehypeDarkFigures, rehypeKatex] }),
     shikiConfig: { themes: { light: 'github-light', dark: 'github-dark' } },

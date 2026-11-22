@@ -21,7 +21,7 @@ const toc = headings.filter((h) => h.depth === 2 || h.depth === 3);
 ---
 
 <Base title={note.data.title} description={note.data.description} wide noindex={note.data.hidden}>
-  <div class="layout">
+  <div class:list={['layout', { illustrated: note.data.presentation === 'illustrated' }]}>
     <aside class="side">
       <a class="topic" href={`/notes/#${topic}`}>{topicLabel(topic)}</a>
       <ol>
@@ -202,5 +202,43 @@ const toc = headings.filter((h) => h.depth === 2 || h.depth === 3);
     .toc {
       display: none;
     }
+  }
+
+  /* Default note presentation: a centered title, uninterrupted reading column,
+     and room for explanatory figures. */
+  .illustrated {
+    grid-template-columns: minmax(0, 46rem);
+  }
+  .illustrated .side,
+  .illustrated .toc { display: none; }
+  .illustrated article { min-width: 0; }
+  .illustrated header { text-align: center; padding: 2rem 0 1.5rem; }
+  .illustrated h1 {
+    font-family: var(--sans);
+    font-size: clamp(2.8rem, 7vw, 4rem);
+    font-weight: 700;
+    letter-spacing: -0.045em;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+    margin: 1.3rem 0 0.8rem;
+  }
+  .illustrated .lede { max-width: 32rem; margin: 0 auto; font-size: 1.2rem; }
+  .illustrated .meta { font-family: var(--sans); font-size: 0.85rem; margin-top: 1.3rem; }
+  .illustrated .prose { font-size: 1.08rem; line-height: 1.85; }
+  .illustrated :global(.prose h2),
+  .illustrated :global(.prose h3) { font-family: var(--sans); letter-spacing: -0.025em; }
+  .illustrated :global(.prose h2) { font-size: 1.8rem; margin-top: 4rem; }
+  .illustrated :global(.prose h3) { font-size: 1.25rem; margin-top: 2.5rem; }
+  .illustrated :global(.prose > p) { margin: 1.4rem 0; }
+  .illustrated :global(.prose blockquote) { border-color: #8c78be; font-style: normal; }
+  .illustrated :global(.katex-display) { overflow-x: auto; overflow-y: hidden; padding: 0.5rem 0; }
+  :global(body:has(.illustrated)) { --bg: #fff; --link: #67549b; --accent: #7964ad; }
+  @media (prefers-color-scheme: dark) {
+    :global(body:has(.illustrated)) { --bg: #141619; --link: #c2aff0; --accent: #b29ddd; }
+  }
+  @media (max-width: 600px) {
+    .illustrated header { padding-top: 0.5rem; }
+    .illustrated .prose { font-size: 1rem; }
+    .illustrated :global(.prose h2) { font-size: 1.5rem; }
   }
 </style>

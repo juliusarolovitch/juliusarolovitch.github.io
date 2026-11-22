@@ -10,14 +10,18 @@ import PpoClip from '../../../components/rl/PpoClip.astro';
 import Aka from '../../../components/rl/Aka.astro';
 
 **Proximal policy optimization** (PPO) is the default on-policy actor-critic algorithm.
-It collects a batch with the current policy, takes a few careful gradient steps on it, then throws it away.
+It collects a batch with the current policy, takes a few careful gradient steps on it, then throws
+it away.
 It works for discrete and continuous actions and scales well with many parallel simulators.
 Its off-policy counterpart is [soft actor-critic](/notes/reinforcement-learning/sac/).
 
 Terms such as advantage, temporal-difference error,
-on-policy and entropy are defined in [useful definitions](/notes/reinforcement-learning/useful-definitions/).
-We use the same Markov decision process notation as in [reward functions](/notes/reinforcement-learning/reward-functions/): states $s_t$,
-actions $a_t$, rewards $R_t$, discount $\gamma$, and objective $J(\pi) = \mathbb{E}_\pi\big[\sum_t \gamma^t R_t\big]$.
+on-policy and entropy are defined in [useful
+definitions](/notes/reinforcement-learning/useful-definitions/).
+We use the same Markov decision process notation as in [reward
+functions](/notes/reinforcement-learning/reward-functions/): states $s_t$,
+actions $a_t$, rewards $R_t$, discount $\gamma$, and objective
+$J(\pi) = \mathbb{E}_\pi\big[\sum_t \gamma^t R_t\big]$.
 
 ## Notation
 
@@ -34,7 +38,8 @@ actions $a_t$, rewards $R_t$, discount $\gamma$, and objective $J(\pi) = \mathbb
 The proximal policy optimization paper writes the ratio as $r_t(\theta)$,
 which clashes with the reward $r_t$; others write $\rho_t(\theta)$.
 The old policy is also $\pi_{\text{old}}$, $\pi_k$ or $\pi_{\theta_k}$.
-The value network is the **value head** or **critic**, and its parameters are sometimes $\psi$ or $w$.
+The value network is the **value head** or **critic**, and its parameters are sometimes $\psi$ or
+$w$.
 
 </Aka>
 
@@ -60,11 +65,13 @@ That does not work.
 $L^{\text{PG}}$ has the correct gradient only at $\theta = \theta_{\text{old}}$,
 because the data came from $\pi_{\theta_{\text{old}}}$.
 Further from $\theta_{\text{old}}$ it is not an estimate of anything useful.
-Worse, for a sample with $\hat A_t \lt 0$ the loss keeps rewarding us for driving $\log \pi_\theta(a_t \mid s_t)$ towards $-\infty$.
+Worse, for a sample with $\hat A_t \lt 0$ the loss keeps rewarding us for driving
+$\log \pi_\theta(a_t \mid s_t)$ towards $-\infty$.
 Repeated steps can destroy the policy.
 
 We need an objective that (1) says how much a **new** policy improves on the old one,
-(2) can be estimated from the **old** policy's data, and (3) stops being trusted when the new policy moves too far.
+(2) can be estimated from the **old** policy's data, and (3) stops being trusted when the new policy
+moves too far.
 
 ## How much does a new policy improve?
 
@@ -77,7 +84,8 @@ $$
 where $d^{\pi'}$ is the discounted state-visitation distribution of $\pi'$.
 
 To see why, run $\pi'$ and add up the old policy's advantages along its trajectory.
-Write each advantage as $A^\pi(s_t, a_t) = \mathbb{E}\big[R_t + \gamma V^\pi(s_{t+1}) - V^\pi(s_t)\big]$.
+Write each advantage as
+$A^\pi(s_t, a_t) = \mathbb{E}\big[R_t + \gamma V^\pi(s_{t+1}) - V^\pi(s_t)\big]$.
 The sum telescopes:
 
 $$
@@ -86,7 +94,8 @@ $$
 = J(\pi') - J(\pi).
 $$
 
-Every $\gamma^{t+1} V^\pi(s_{t+1})$ cancels the $-\gamma^{t+1} V^\pi(s_{t+1})$ of the next step, leaving only $-V^\pi(s_0)$.
+Every $\gamma^{t+1} V^\pi(s_{t+1})$ cancels the $-\gamma^{t+1} V^\pi(s_{t+1})$ of the next step,
+leaving only $-V^\pi(s_0)$.
 Its expectation over $s_0 \sim \rho_0$ is $J(\pi)$.
 Rewriting the sum over time as an average over $d^{\pi'}$ gives the factor $1/(1-\gamma)$.
 
@@ -99,7 +108,8 @@ The lemma needs states from $d^{\pi'}$ and actions from $\pi'$.
 We only have data from $\pi_{\theta_{\text{old}}}$.
 We make two changes.
 
-**Actions**: importance sampling turns an average over $\pi_\theta$ into an average over $\pi_{\theta_{\text{old}}}$ exactly:
+**Actions**: importance sampling turns an average over $\pi_\theta$ into an average over
+$\pi_{\theta_{\text{old}}}$ exactly:
 
 $$
 \mathbb{E}_{a \sim \pi_\theta}\big[A(s, a)\big] = \mathbb{E}_{a \sim \pi_{\theta_{\text{old}}}}\left[\frac{\pi_\theta(a \mid s)}{\pi_{\theta_{\text{old}}}(a \mid s)}\, A(s, a)\right].
@@ -107,7 +117,8 @@ $$
 
 **States**: replace $d^{\pi_\theta}$ with $d^{\pi_{\theta_{\text{old}}}}$.
 This is **not** exact.
-It is a good approximation only while the two policies are close, because then they visit similar states.
+It is a good approximation only while the two policies are close, because then they visit similar
+states.
 
 Define the **probability ratio**
 
@@ -132,9 +143,11 @@ $$
 = \hat g.
 $$
 
-So $L^{\text{CPI}}$ matches the true improvement $J(\pi_\theta) - J(\pi_{\theta_{\text{old}}})$ to first order.
+So $L^{\text{CPI}}$ matches the true improvement $J(\pi_\theta) - J(\pi_{\theta_{\text{old}}})$ to
+first order.
 It satisfies requirements (1) and (2).
-It does not satisfy (3): maximized without limits, it pushes $r_t$ to infinity for every positive-advantage sample.
+It does not satisfy (3): maximized without limits, it pushes $r_t$ to infinity for every
+positive-advantage sample.
 
 **Trust region policy optimization** (TRPO) adds the missing limit as a hard constraint:
 
@@ -142,8 +155,10 @@ $$
 \max_\theta\; L^{\text{CPI}}(\theta) \quad \text{subject to} \quad \hat{\mathbb{E}}_t\Big[D_{\mathrm{KL}}\big(\pi_{\theta_{\text{old}}}(\cdot \mid s_t) \,\|\, \pi_\theta(\cdot \mid s_t)\big)\Big] \le \delta.
 $$
 
-This is theoretically well-founded, since the error of the state approximation is bounded by the Kullback-Leibler divergence.
-But solving it needs second-order information (the curvature of the Kullback-Leibler divergence) and a line search.
+This is theoretically well-founded, since the error of the state approximation is bounded by the
+Kullback-Leibler divergence.
+But solving it needs second-order information (the curvature of the Kullback-Leibler divergence) and
+a line search.
 Proximal policy optimization gets most of the benefit with plain gradient descent.
 
 ## The clipped objective
@@ -184,7 +199,8 @@ so a step that accidentally made a bad action more likely is still penalized.
 
 The pattern: clipping removes the incentive to move further in the **improving** direction,
 but never removes the penalty for moving in the **worsening** direction.
-The $\min$ makes $L^{\text{CLIP}}$ a lower bound on $L^{\text{CPI}}$ for every sample - a pessimistic estimate that ignores gains claimed far from the data.
+The $\min$ makes $L^{\text{CLIP}}$ a lower bound on $L^{\text{CPI}}$ for every sample - a
+pessimistic estimate that ignores gains claimed far from the data.
 
 The figure plots one sample's term against $r_t$.
 The dashed line is the unclipped $r_t \hat A_t$, the shaded band is $[1-\epsilon, 1+\epsilon]$,
@@ -199,7 +215,8 @@ Things to try:
   The flat part moves to the left of the band.
   Moving $r_t$ to the right of the band still costs objective.
 - Shrink $\epsilon$.
-  The band where this sample can change the policy narrows, giving smaller, more conservative updates.
+  The band where this sample can change the policy narrows, giving smaller, more conservative
+  updates.
 
 <PpoClip />
 
@@ -209,7 +226,8 @@ A sample whose ratio already sits outside the band contributes no gradient,
 but other samples still move the shared network weights,
 and those weights can push the clipped sample's ratio even further out.
 After many epochs, the real Kullback-Leibler can be much larger than $\epsilon$ suggests.
-Practical implementations therefore monitor an approximate Kullback-Leibler and stop the epoch loop early if it grows too large (see diagnostics below).
+Practical implementations therefore monitor an approximate Kullback-Leibler and stop the epoch loop
+early if it grows too large (see diagnostics below).
 
 ## Estimating the advantage
 
@@ -244,7 +262,8 @@ $$
 
 The weights $(1-\lambda)\lambda^{k-1}$ sum to one.
 Now collect the coefficient of a single $\delta_{t+l}$.
-It appears in every $\hat A^{(k)}$ with $k \gt l$, each time multiplied by $\gamma^l$, so its total weight is
+It appears in every $\hat A^{(k)}$ with $k \gt l$, each time multiplied by $\gamma^l$, so its total
+weight is
 
 $$
 \gamma^l (1-\lambda) \sum_{k=l+1}^{\infty} \lambda^{k-1} = \gamma^l (1-\lambda) \frac{\lambda^l}{1-\lambda} = (\gamma\lambda)^l.
@@ -256,7 +275,8 @@ $$
 \boxed{\hat A_t^{\text{GAE}} = \sum_{l=0}^{\infty} (\gamma\lambda)^l\, \delta_{t+l}.}
 $$
 
-- $\lambda = 0$ gives $\hat A_t = \delta_t$: one-step temporal-difference estimate, low variance, high bias.
+- $\lambda = 0$ gives $\hat A_t = \delta_t$: one-step temporal-difference estimate, low variance,
+  high bias.
 - $\lambda = 1$ gives $\hat A_t = \sum_l \gamma^l R_{t+l} - V_\phi(s_t)$:
   Monte Carlo, unbiased, high variance.
 - $\lambda = 0.95$ is the common default.
@@ -277,8 +297,10 @@ A rollout of $T$ steps usually contains several episode ends, and stops in the m
 Each case changes the recursion differently:
 
 - **Termination** at step $t$: no future reward exists.
-  Set $V(s_{t+1}) = 0$ inside $\delta_t$ and do not carry $\hat A_{t+1}$ backward across the boundary.
-- **Truncation** at step $t$ (time limit): future reward exists, but it belongs to an episode we did not observe.
+  Set $V(s_{t+1}) = 0$ inside $\delta_t$ and do not carry $\hat A_{t+1}$ backward across the
+  boundary.
+- **Truncation** at step $t$ (time limit): future reward exists, but it belongs to an episode we did
+  not observe.
   Keep $\gamma V_\phi(s_{t+1})$ inside $\delta_t$, using the real final observation,
   but still do not carry $\hat A_{t+1}$ backward.
 - **End of the rollout**: the same as truncation. Bootstrap with $V_\phi(s_T)$.
@@ -288,7 +310,8 @@ That is a common and silent bug.
 
 ## The critic and the value target
 
-The critic is regressed onto the **$\lambda$-return**, which is the advantage plus the value it was measured against:
+The critic is regressed onto the **$\lambda$-return**, which is the advantage plus the value it was
+measured against:
 
 $$
 \hat R_t = \hat A_t + V_{\phi_{\text{old}}}(s_t), \qquad
@@ -314,7 +337,8 @@ It is a fixed-weight regularizer, unlike soft actor-critic, where entropy is par
 
 Two practical details:
 
-- **Advantage normalization**: in each minibatch, subtract the mean of $\hat A_t$ and divide by its standard deviation.
+- **Advantage normalization**: in each minibatch, subtract the mean of $\hat A_t$ and divide by its
+  standard deviation.
   This makes the step size independent of the reward scale.
 - **Actor and critic**: they can share a network body or be separate networks.
   Separate networks are more common for continuous control,
@@ -322,11 +346,13 @@ Two practical details:
 
 ## The policy distribution
 
-For **discrete actions**, the network outputs one logit per action and $\pi_\theta$ is the softmax over them.
+For **discrete actions**, the network outputs one logit per action and $\pi_\theta$ is the softmax
+over them.
 
 For **continuous actions**, the policy is a diagonal Gaussian.
 The network outputs the mean $\mu_\theta(s) \in \mathbb{R}^m$.
-The standard deviations $\sigma \in \mathbb{R}^m$ are usually a separate learned parameter that does not depend on $s$,
+The standard deviations $\sigma \in \mathbb{R}^m$ are usually a separate learned parameter that does
+not depend on $s$,
 stored as $\log \sigma$ so that it is always positive.
 The log-probability is a sum over action dimensions:
 
@@ -334,7 +360,8 @@ $$
 \log \pi_\theta(a \mid s) = -\sum_{i=1}^{m} \left[\frac{\big(a_i - \mu_{\theta,i}(s)\big)^2}{2\sigma_i^2} + \log \sigma_i + \tfrac12 \log 2\pi\right].
 $$
 
-If the environment has action bounds, clip the sampled action **only when sending it to the environment**.
+If the environment has action bounds, clip the sampled action **only when sending it to the
+environment**.
 Store and evaluate the unclipped sample,
 so that $\log \pi_{\theta_{\text{old}}}$ and $\log \pi_\theta$ refer to the same action.
 
@@ -343,18 +370,22 @@ so that $\log \pi_{\theta_{\text{old}}}$ and $\log \pi_\theta$ refer to the same
 Run $N$ environments in parallel. Repeat:
 
 1. **Collect.** Run $\pi_{\theta_{\text{old}}}$ for $T$ steps in each environment.
-   Store $s_t$, $a_t$, $R_t$, termination and truncation flags, and $\log \pi_{\theta_{\text{old}}}(a_t \mid s_t)$.
+   Store $s_t$, $a_t$, $R_t$, termination and truncation flags, and
+   $\log \pi_{\theta_{\text{old}}}(a_t \mid s_t)$.
    This gives a batch of $NT$ transitions.
 2. **Estimate.** Evaluate $V_\phi$ on all stored states.
    Compute $\delta_t$, then $\hat A_t$ backwards with generalized advantage estimation,
    then $\hat R_t = \hat A_t + V_\phi(s_t)$.
 3. **Optimize.** For $K$ epochs: shuffle the batch, split it into minibatches,
    and take one Adam step on $L(\theta, \phi)$ per minibatch.
-   Recompute $r_t(\theta) = \exp\big(\log \pi_\theta(a_t \mid s_t) - \log \pi_{\theta_{\text{old}}}(a_t \mid s_t)\big)$ on every step, since $\theta$ changes.
+   Recompute
+   $r_t(\theta) = \exp\big(\log \pi_\theta(a_t \mid s_t) - \log \pi_{\theta_{\text{old}}}(a_t \mid s_t)\big)$
+   on every step, since $\theta$ changes.
 4. **Discard.** Set $\theta_{\text{old}} \leftarrow \theta$ and throw away the batch.
 
 Step 4 is what makes proximal policy optimization on-policy.
-After the update, the batch's states come from the wrong distribution, and the surrogate would trust them less and less.
+After the update, the batch's states come from the wrong distribution, and the surrogate would trust
+them less and less.
 
 The advantage computation and loss in PyTorch, with `[T, N]` tensors for the rollout:
 
@@ -377,9 +408,11 @@ def ppo_loss(dist, value, act, logp_old, adv, ret, eps=0.2, c1=0.5, c2=0.0):
     return policy_loss + c1 * value_loss - c2 * dist.entropy().mean()
 ```
 
-Here `done` is termination **or** truncation, and `next_values[t]` is $V_\phi$ of the real next observation,
+Here `done` is termination **or** truncation, and `next_values[t]` is $V_\phi$ of the real next
+observation,
 even when the episode was truncated and the environment has already reset.
-`dist` is the policy distribution on the minibatch, with a `log_prob` that already sums over action dimensions.
+`dist` is the policy distribution on the minibatch, with a `log_prob` that already sums over action
+dimensions.
 
 ## Diagnostics
 
@@ -387,7 +420,8 @@ Log these on every update:
 
 - **Approximate Kullback-Leibler divergence**:
   $\hat{\mathbb{E}}_t\big[(r_t - 1) - \log r_t\big]$.
-  This is a non-negative, low-variance estimate of $D_{\mathrm{KL}}(\pi_{\theta_{\text{old}}} \,\|\, \pi_\theta)$.
+  This is a non-negative, low-variance estimate of
+  $D_{\mathrm{KL}}(\pi_{\theta_{\text{old}}} \,\|\, \pi_\theta)$.
   Typical values are around $0.01$.
   Many implementations stop the epoch loop when it passes a threshold such as $0.015$ to $0.03$.
 - **Clip fraction**: the fraction of samples with $|r_t - 1| \gt \epsilon$.

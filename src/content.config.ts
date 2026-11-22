@@ -11,6 +11,7 @@ const notes = defineCollection({
     order: z.number().default(0),
     draft: z.boolean().default(false),
     hidden: z.boolean().default(false),
+    presentation: z.enum(['standard', 'illustrated']).default('illustrated'),
   }),
 });
 

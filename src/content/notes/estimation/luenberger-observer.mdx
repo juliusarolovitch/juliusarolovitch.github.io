@@ -14,12 +14,16 @@ estimate velocity by subtracting consecutive position readings and dividing by t
 them. Unfortunately, this also amplifies measurement noise.
 
 We also have a model. Given an estimated state and the input applied to the cart, it predicts how
-the cart will move. This gives us two complementary sources of information: the (imperfect) model which predicts
-motion, while sensor measurements reveal when that prediction is wrong. An **observer** combines them,
+the cart will move. This gives us two complementary sources of information: the (imperfect) model
+which predicts
+motion, while sensor measurements reveal when that prediction is wrong. An **observer** combines
+them,
 into a better estimate than either can provide individually.
 
-One might ask - how can a model be wrong? Indeed, the model for a cart is pretty simple. However, one easy example of error is 
-if the moving cart is traversing rocky terrain, where wheels may slip and the acceleration applied to the wheels
+One might ask - how can a model be wrong? Indeed, the model for a cart is pretty simple. However,
+one easy example of error is
+if the moving cart is traversing rocky terrain, where wheels may slip and the acceleration applied
+to the wheels
 is hence not the acceleration that the cart would experience along the ground.
 
 Let’s formalize the example. The controller sends an acceleration command $u$ to the motor drive. We
@@ -56,13 +60,15 @@ away.
 
 ### Correcting position
 
-The position sensor reports $y$, and our predicted sensor reading from the model is $\hat p$. Their difference
+The position sensor reports $y$, and our predicted sensor reading from the model is $\hat p$. Their
+difference
 
 $$
 r=y-\hat p
 $$
 
-is the **residual** (also known as the **innovation**). A positive residual means the cart is farther forward than we predicted.
+is the **residual** (also known as the **innovation**). A positive residual means the cart is
+farther forward than we predicted.
 We can use it to correct the position estimate:
 
 $$
@@ -70,7 +76,8 @@ $$
 $$
 
 The model term $\hat v$ predicts motion and the correction $\ell_p r$ pulls the estimate toward the
-measurement proportionally to the disagreement between them. The gain $\ell_p$ determines how strongly we respond.
+measurement proportionally to the disagreement between them. The gain $\ell_p$ determines how
+strongly we respond.
 
 Correcting position alone leaves our velocity guess unchanged. In our example, that guess is zero,
 so the position correction must keep dragging the estimate forward to follow the cart. To predict
@@ -79,13 +86,17 @@ tell us about velocity?
 
 ### Correcting velocity
 
-Recall that we have a position sensor that we can fuse with our position model to predict a better position
-than either could supply individually. However, in order for the model to be effective, we cannot assume constant
-velocity, since that is wrong. We should estimate it, but how do we do it with only a position sensor?
+Recall that we have a position sensor that we can fuse with our position model to predict a better
+position
+than either could supply individually. However, in order for the model to be effective, we cannot
+assume constant
+velocity, since that is wrong. We should estimate it, but how do we do it with only a position
+sensor?
 
 A single position residual cannot tell us whether our position estimate, velocity estimate, or
 both are wrong. If the cart is one meter ahead of our prediction, it might simply have started one
-meter farther forward. That measurement alone does not imply that it is moving faster than our model predicts.
+meter farther forward. That measurement alone does not imply that it is moving faster than our model
+predicts.
 
 The distinction appears over time. For a moment, consider the model running **without measurement
 corrections**, with $u=0$. Its position error is
@@ -110,13 +121,15 @@ $$
 $$
 
 For a positive gain $\ell_v$, a positive residual nudges the velocity estimate upward. This is a
-**provisional correction**, not necessarily a conclusion that the velocity is wrong. The observer also
+**provisional correction**, not necessarily a conclusion that the velocity is wrong. The observer
+also
 corrects position, then compares its revised prediction against subsequent measurements. Its two
 estimates carry the effects of earlier readings forward, so the correction uses a history of
 measurements even though only the current residual appears explicitly in the equation.
 
 If only the initial position was wrong, this rule can temporarily push the velocity estimate away
-from its true value, but later residuals undo that adjustment. With suitable gains, errors in both estimated position and velocity decay;
+from its true value, but later residuals undo that adjustment. With suitable gains, errors in both
+estimated position and velocity decay;
 
 Also, note the units. We are correcting $\dot{\hat v}$, an acceleration, so $\ell_v$ has units of
 $\mathrm{s}^{-2}$. Multiplying it by the position residual in meters gives $\mathrm{m/s^2}$.
@@ -140,7 +153,8 @@ $$
 
 ### Error Dynamics
 
-These equations let us check convergence to the true state directly. Let's differentiate the position-error equation,
+These equations let us check convergence to the true state directly. Let's differentiate the
+position-error equation,
 then substitute the velocity-error equation:
 
 $$
@@ -155,7 +169,8 @@ $$
 $$
 
 This has the same form as a damped mass–spring system, with position error playing the role of
-spring displacement. We can verify the decay algebraically. As with the mass-spring damper, let's try a solution $e_p(t)=ce^{st}$. Substitution gives
+spring displacement. We can verify the decay algebraically. As with the mass-spring damper, let's
+try a solution $e_p(t)=ce^{st}$. Substitution gives
 
 $$
 s^2+\ell_p s+\ell_v=0,\qquad
@@ -270,7 +285,8 @@ Things to try:
 - Match the starting positions but choose different velocities. A position residual develops even
   though the carts initially overlap, and it drives a velocity correction.
 - Set $\ell_v=0$. Position corrections alone cannot fix an incorrect velocity estimate.
-- Set $\ell_p=0$ with $\ell_v>0$. Errors oscillate without damping. Raise $\ell_p$ to make them decay.
+- Set $\ell_p=0$ with $\ell_v>0$. Errors oscillate without damping. Raise $\ell_p$ to make them
+  decay.
 - Try $\ell_p=4$, $\ell_v=4$ for repeated error poles, then lower $\ell_p$ to see oscillatory
   convergence. Try negative starting velocities too; the equations work in either direction.
 
@@ -278,12 +294,15 @@ Things to try:
 
 ## Observability and Detectability
 
-An observer cannot recover arbitrary hidden parts of the state (like velocity in our example) just because we add them to a vector. The
+An observer cannot recover arbitrary hidden parts of the state (like velocity in our example) just
+because we add them to a vector. The
 measurements over time must contain information about them.
 
 For the cart with no acceleration, $p(t)=p(0)+tv(0)$. Two noiseless position readings at distinct
-times determine both the initial position and velocity. The system is hence **observable**, meaning that every
-part of the state leaves a 'trace' in the sensor reading. We form the following matrix to test for Observability:
+times determine both the initial position and velocity. The system is hence **observable**, meaning
+that every
+part of the state leaves a 'trace' in the sensor reading. We form the following matrix to test for
+Observability:
 
 $$
 \mathcal O=\begin{bmatrix}C\\CA\end{bmatrix}
@@ -301,7 +320,8 @@ unobservable modes must already decay on their own.
 
 ## How to choose a gain?
 
-The Luenberger observer gives us a reusable structure - predict from a model, compare predicted and actual
+The Luenberger observer gives us a reusable structure - predict from a model, compare predicted and
+actual
 measurements, and feed the residual back into the estimate. We choose $L$ to get useful error
 dynamics. This is a powerful structure, but the gain we choose and the observer dynamics implied
 by it are somewhat arbitrary - we have no notion of whether the estimate we produce is optimal.
