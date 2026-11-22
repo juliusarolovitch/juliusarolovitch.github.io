@@ -56,6 +56,17 @@ Optional fields include `description`, `updated` (YYYY-MM-DD), and `order`. With
 
 ## Figures
 
+Mermaid diagrams work in `.md` and `.mdx` files using a fenced `mermaid` block:
+
+````markdown
+```mermaid
+flowchart LR
+  Observation --> Model --> Action
+```
+````
+
+The shared layout loads Mermaid only when a page contains a diagram. Diagrams follow the system light/dark theme, and wide diagrams scroll horizontally. If JavaScript is unavailable or the diagram has a syntax error, its source remains visible. Rebuild and deploy to update the hosted site.
+
 Draw diagrams in TikZ and add a line to `figures/figures.txt`. Then build them:
 
 ```sh

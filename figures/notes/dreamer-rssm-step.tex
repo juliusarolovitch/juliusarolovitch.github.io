@@ -1,0 +1,29 @@
+\documentclass[border=8pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,tikz}
+\usetikzlibrary{arrows.meta}
+\definecolor{diagramblue}{HTML}{2878A9}
+\definecolor{diagramorange}{HTML}{CC712D}
+\definecolor{ink}{HTML}{25333D}
+\definecolor{muted}{HTML}{62727E}
+\definecolor{pale}{HTML}{EEF4F7}
+\tikzset{
+  box/.style={draw=diagramblue,fill=pale,text=ink,rounded corners=2pt,
+    align=center,minimum height=9mm,text width=26mm,font=\small},
+  arr/.style={-{Latex[length=2mm]},thick,draw=diagramblue},
+  lab/.style={font=\scriptsize,color=muted,align=center}
+}
+\begin{document}
+\begin{tikzpicture}
+\node[box] (prev) at (0,0) {$h_{t-1},z_{t-1}$\\previous state};
+\node[box] (h) at (4,0) {$h_t=f_\phi(\cdot)$\\recurrent memory};
+\node[box] (p) at (8,0) {$p_t(z_t)$\\predictive prior};
+\node[box] (x) at (0,-2) {$x_t\to e_\phi(x_t)$\\current evidence};
+\node[box] (q) at (4,-2) {$q_t(z_t)$\\posterior};
+\node[box] (z) at (8,-2) {$z_t\sim q_t$\\observed latent};
+\node[box,text width=42mm] (heads) at (8,-3.6) {$s_t=[h_t,z_t]$\\image, reward, continuation};
+\draw[arr] (prev)--node[above,lab]{$a_{t-1}$}(h);
+\draw[arr] (h)--(p);\draw[arr] (x)--(q);\draw[arr] (h)--(q);\draw[arr] (q)--(z);\draw[arr] (z)--(heads);
+\draw[arr,dashed,diagramorange] (p.south west)--node[above,sloped,lab]{KL}(q.north east);
+\end{tikzpicture}
+\end{document}

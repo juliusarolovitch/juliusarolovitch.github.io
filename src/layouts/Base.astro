@@ -1,6 +1,7 @@
 ---
 import '../styles/global.css';
 import { site } from '../site';
+import Mermaid from '../components/Mermaid.astro';
 
 interface Props {
   title?: string;
@@ -52,5 +53,6 @@ const nav = [
       <slot />
     </main>
     <footer class="site-footer">© {new Date().getFullYear()} {site.name}</footer>
+    <Mermaid />
   </body>
 </html>
