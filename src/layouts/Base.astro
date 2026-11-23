@@ -10,7 +10,7 @@ interface Props {
   noindex?: boolean;
 }
 
-const { description = `${site.name}: projects and notes.`, wide = false, noindex = false } = Astro.props;
+const { title, description = `${site.name}: projects and notes.`, wide = false, noindex = false } = Astro.props;
 const path = Astro.url.pathname;
 const nav = [
   { href: '/', label: 'Home' },
@@ -34,7 +34,7 @@ const nav = [
       } catch {}
     </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=blank-2" />
-    <title>Julius' Portfolio</title>
+    <title>{path === '/' ? "Julius' Portfolio" : (title ?? site.name)}</title>
   </head>
   <body class:list={[wide && 'wide']}>
     <header class="site-header">
