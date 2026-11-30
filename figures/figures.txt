@@ -12,3 +12,5 @@ projects/fig_packed_key.tex public/projects/ctc-beam-search/fig_packed_key.svg
 projects/fig_testing_pipeline.tex public/projects/ctc-beam-search/fig_testing_pipeline.svg
 projects/fig_warp_mapping_final.tex public/projects/ctc-beam-search/fig_warp_mapping_final.svg
 notes/dreamer-rssm-step.tex public/notes/topic-notes/dreamer-rssm-step.svg
+notes/cnn-volume.tex public/notes/reinforcement-learning/cnn-volume.svg
+notes/lenet-architecture.tex public/notes/reinforcement-learning/lenet-architecture.svg

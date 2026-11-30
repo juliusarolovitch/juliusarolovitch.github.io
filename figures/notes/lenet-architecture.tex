@@ -1,0 +1,107 @@
+\documentclass[border=10pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta}
+\tikzset{
+  conv/.style={draw=blue,fill=blue!9,rounded corners=1.2pt,line width=0.7pt},
+  pool/.style={draw=green,fill=green!10,rounded corners=1.2pt,line width=0.7pt},
+  fc/.style={draw=purple,fill=purple!10,rounded corners=2.2pt,thick,align=center,font=\scriptsize},
+  arr/.style={-{Latex[length=1.9mm]},thick,draw=gray},
+  lbl/.style={font=\scriptsize,align=center},
+  sub/.style={font=\scriptsize,text=gray,align=center}
+}
+
+% Draw a neat stack of #4 feature maps centered vertically around y=0,
+% starting at left x=#1, width #2, height #3, style #5.
+\newcommand{\fstack}[5]{
+  \foreach \k in {1,...,#4}{
+    \pgfmathsetmacro{\dx}{(\k - 1)*0.075}
+    \pgfmathsetmacro{\dy}{(#4 - \k)*0.055 - (#4 - 1)*0.0275}
+    \pgfmathsetmacro{\xstart}{#1 + \dx}
+    \pgfmathsetmacro{\ystart}{-#3/2 + \dy}
+    \draw[#5] (\xstart, \ystart) rectangle ++(#2, #3);
+  }
+}
+
+\begin{document}
+\begin{tikzpicture}
+
+% 1. Input 1 x 32 x 32
+\draw[draw=gray,fill=gray!9,rounded corners=1.5pt,thick] (0,-1.10) rectangle (2.20,1.10);
+% Subtle stylized handwritten "7" inside input
+\draw[line width=1.4pt,draw=black,line cap=round,line join=round]
+  (0.55,0.58) -- (1.62,0.58) -- (0.98,-0.62);
+\node[lbl] at (1.10, 1.48) {Input};
+\node[sub] at (1.10, -1.48) {$1 \times 32 \times 32$};
+
+% Arrow Input -> Conv1
+\draw[arr] (2.32,0) -- (3.08,0);
+\node[sub] at (2.70, 0.34) {$5{\times}5$};
+
+% 2. Conv 1: 6 x 28 x 28
+\fstack{3.20}{1.70}{1.85}{6}{conv}
+\node[lbl] at (4.24, 1.48) {Conv 1};
+\node[sub] at (4.24, -1.48) {$6 \times 28 \times 28$};
+
+% Arrow Conv1 -> Pool1
+\draw[arr] (5.42,0) -- (6.16,0);
+\node[sub] at (5.79, 0.34) {$2{\times}2$};
+
+% 3. Pool 1: 6 x 14 x 14
+\fstack{6.28}{1.08}{1.15}{6}{pool}
+\node[lbl] at (7.01, 1.48) {Pool 1};
+\node[sub] at (7.01, -1.48) {$6 \times 14 \times 14$};
+
+% Arrow Pool1 -> Conv2
+\draw[arr] (7.88,0) -- (8.62,0);
+\node[sub] at (8.25, 0.34) {$5{\times}5$};
+
+% 4. Conv 2: 16 x 10 x 10 (draw 8 representative slices for clean stack)
+\fstack{8.74}{0.88}{0.92}{8}{conv}
+\node[lbl] at (9.44, 1.48) {Conv 2};
+\node[sub] at (9.44, -1.48) {$16 \times 10 \times 10$};
+
+% Arrow Conv2 -> Pool2
+\draw[arr] (10.30,0) -- (11.02,0);
+\node[sub] at (10.66, 0.34) {$2{\times}2$};
+
+% 5. Pool 2: 16 x 5 x 5
+\fstack{11.14}{0.56}{0.58}{8}{pool}
+\node[lbl] at (11.68, 1.48) {Pool 2};
+\node[sub] at (11.68, -1.48) {$16 \times 5 \times 5$};
+
+% Arrow Pool2 -> FC1 (flatten 400 -> 120)
+\draw[arr] (12.36,0) -- (13.38,0);
+\node[sub] at (12.87, 0.36) {flatten};
+\node[sub] at (12.87, -0.32) {$400$};
+
+% 6. FC 1 (120)
+\node[fc,minimum width=0.62cm,minimum height=2.10cm] (fc1) at (13.85,0) {};
+\node[lbl] at (13.85, 1.48) {FC 1};
+\node[sub] at (13.85, -1.48) {$120$};
+
+% Arrow FC1 -> FC2
+\draw[arr] (fc1.east) -- (14.88,0);
+
+% 7. FC 2 (84)
+\node[fc,minimum width=0.62cm,minimum height=1.62cm] (fc2) at (15.32,0) {};
+\node[lbl] at (15.32, 1.48) {FC 2};
+\node[sub] at (15.32, -1.48) {$84$};
+
+% Arrow FC2 -> Head
+\draw[arr] (fc2.east) -- (16.36,0);
+
+% 8. Output logits (10)
+\node[fc,draw=orange,fill=orange!12,minimum width=0.68cm,minimum height=1.18cm] (out) at (16.82,0) {};
+\node[lbl] at (16.82, 1.48) {Logits};
+\node[sub] at (16.82, -1.48) {$10$ classes};
+
+% Bottom region brackets separating Convolutional Body vs. Classifier Head
+\draw[thick,draw=blue] (0,-1.92) -- (0,-2.06) -- (12.24,-2.06) -- (12.24,-1.92);
+\node[sub] at (6.12, -2.38) {Convolutional body};
+
+\draw[thick,draw=purple] (13.48,-1.92) -- (13.48,-2.06) -- (17.20,-2.06) -- (17.20,-1.92);
+\node[sub] at (15.34, -2.38) {Classifier head};
+
+\end{tikzpicture}
+\end{document}

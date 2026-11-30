@@ -9,29 +9,13 @@ presentation: illustrated
 import DreamerStepper from '../../../components/dreamer/DreamerStepper.astro';
 import ReturnExplorer from '../../../components/dreamer/ReturnExplorer.astro';
 
-Imagine learning to catch a ball. Every attempt gives you experience, but you also have a mental
-model
-of where the ball is going which allows you to anticipate which actions are more likely to lead you
-to catching it.
-An agent with a world model does something related,
-learning to predict the consequences of actions and using those predictions to improve its
-behaviour.
-It learns to predict the consequences of actions, then uses those predictions to improve its
-behavior.
-
-Dreamer learns a compact world model and trains an actor and a critic inside it. The world model
-supplies imagined experience, the critic estimates how rewarding a state is, and the
-actor learns to choose actions that lead to better outcomes.
-
 ## Introduction
 
-Training embodied intelligence is, in part, difficult because of the data required.
-Collecting real interactions between a robot and its environment can be expensive - a robot needs
-time to move,
-an environment may need to reset, and a failed attempt might teach only a little. If an agent can
-learn to
-anticipate the results of its actions, it can improve training efficiency by reducing the number of
-real samples needed to achieve the desired performance on a task.
+Training embodied intelligence is, in part, difficult because of the data required. Collecting real
+interactions between a robot and its environment can be expensive - a robot needs time to move, an
+environment may need to reset, and a failed attempt might teach only a little. If an agent can learn
+to anticipate the results of its actions, it can improve training efficiency by reducing the number
+of real samples needed to achieve the desired performance on a task.
 
 But predicting the next camera frame is not the whole task. A useful world model needs to preserve
 the information that matters for what happens next, what reward arrives, and whether the episode
@@ -44,9 +28,9 @@ During a particular actor–critic update, the world model stays fixed.
 
 ## Training the World Model
 
-Similar to classical state estimation, one observation does not uniquely determine
-our entire current state. Knowing the current state requires fusing in an entire history of
-actions and observations in order to produce a belief of the current state of the system.
+Similar to classical state estimation, one observation does not uniquely determine our entire
+current state. Knowing the current state requires fusing in an entire history of actions and
+observations in order to produce a belief of the current state of the system.
 
 Dreamer V3 uses a **recurrent state-space model**, or RSSM. Its state has two parts:
 
@@ -55,35 +39,32 @@ s_t=(h_t,z_t).
 $$
 
 The recurrent state $h_t$ carries information from the past, including action and observation
-history. Its update is deterministic given the
-previous state and action. The stochastic latent $z_t$ is sampled from a learned distribution,
-allowing multiple possible latent outcomes for the same history, similar to how we maintain a belief
-of our
-state in classical state estimation, but instead we do so in latent space. Together they form the
-state used
-by the actor, critic, and prediction heads.
+history. Its update is deterministic given the previous state and action. The stochastic latent
+$z_t$ is sampled from a learned distribution, allowing multiple possible latent outcomes for the
+same history, similar to how we maintain a belief of our state in classical state estimation, but
+instead we do so in latent space. Together they form the state used by the actor, critic, and
+prediction heads.
 
 We will use the following timing convention throughout the note: the agent observes $x_t$, receives
-the reward $r_t$
-from the previous action, and chooses $a_t$. That action leads to $x_{t+1}$ and $r_{t+1}$. The
-continuation label $c_{t+1}$ is zero if that transition terminates the task, and one otherwise.
+the reward $r_t$ from the previous action, and chooses $a_t$. That action leads to $x_{t+1}$ and
+$r_{t+1}$. The continuation label $c_{t+1}$ is zero if that transition terminates the task, and one
+otherwise.
 
 <DreamerStepper kind="world" />
 
 ### Prior and Posterior Distributions
 
 When training the world model, we use recorded observations and actions to learn a compact
-representation of the environment and its dynamics.
-We then use this model to generate imagined trajectories for training the actor and critic. During
-these rollouts, future observations are unavailable, so the model must predict how its state evolves
-using only its current state and the chosen actions.
+representation of the environment and its dynamics. We then use this model to generate imagined
+trajectories for training the actor and critic. During these rollouts, future observations are
+unavailable, so the model must predict how its state evolves using only its current state and the
+chosen actions.
 
-The **posterior** and **prior** networks support these two settings.
-The posterior infers the current latent state from the current observation and the model’s memory of
-previous observations and actions.
-The prior predicts a distribution over that same latent state from memory alone, without seeing the
-current observation. Training encourages the prior to match the observation-informed posterior,
-allowing it to take over during imagined rollouts.
+The **posterior** and **prior** networks support these two settings. The posterior infers the
+current latent state from the current observation and the model’s memory of previous observations
+and actions. The prior predicts a distribution over that same latent state from memory alone,
+without seeing the current observation. Training encourages the prior to match the
+observation-informed posterior, allowing it to take over during imagined rollouts.
 
 The memory update consumes the previous latent and the action that was taken:
 
@@ -93,8 +74,7 @@ $$
 
 From this memory, the model produces a **prior** $p_\phi(z_t\mid h_t)$. Think of it as a prediction
 made of the current state before seeing the current observation. It is a distribution over latent
-codes which
-we intend to be a maximally true representation of the agent's true current state.
+codes which we intend to be a maximally true representation of the agent's true current state.
 
 The **posterior** also receives the encoded observation:
 
@@ -133,8 +113,7 @@ render images while the actor practices in latent space.
 The prior will eventually have to carry a rollout without fresh observations. We therefore train it
 to match the posterior’s distribution. Meanwhile, we gently encourage the posterior to produce
 representations that the prior can predict so that it doesn't end up learning representations that
-can't
-feasibly be matched by the prior during imagination.
+can't feasibly be matched by the prior during imagination.
 
 Let $q_t$ and $p_t$ denote the posterior and prior. Dreamer splits this pressure into two losses:
 
@@ -151,14 +130,13 @@ The stop-gradient operator $\operatorname{sg}$ preserves a value but blocks its 
 that occurrence. In the dynamics loss, the posterior is the fixed target. In the representation
 loss, the prior is the fixed target.
 
-Why the $\max(1,\cdot)$? Below one nat of KL divergence, this penalty has no gradient.
-This gives the posterior room to incorporate useful information from the current observation
-that the prior cannot predict from history alone. As we'll see, the posterior is not just a training
-target
-for the prior: its sampled latent helps reconstruct observations, predict rewards, and form
-the state the actor uses during real-world inference. Pushing the two distributions to agree
-too strongly could make the posterior discard new information simply because the prior cannot
-anticipate it. So this threshold relaxes that pressure once they are sufficiently close.
+Why the $\max(1,\cdot)$? Below one nat of KL divergence, this penalty has no gradient. This gives
+the posterior room to incorporate useful information from the current observation that the prior
+cannot predict from history alone. As we'll see, the posterior is not just a training target for the
+prior: its sampled latent helps reconstruct observations, predict rewards, and form the state the
+actor uses during real-world inference. Pushing the two distributions to agree too strongly could
+make the posterior discard new information simply because the prior cannot anticipate it. So this
+threshold relaxes that pressure once they are sufficiently close.
 
 The world-model objective averages the following over replay sequences:
 
@@ -169,21 +147,19 @@ $$
 +0.1\mathcal L_{\mathrm{rep}}.
 $$
 
-This loss formulation also why we separate the KL between the prior and posterior
-into two different terms rather than comparing them to each other just in one - the unequal weights
-put stronger pressure on prediction to catch up with evidence than on evidence
-to become predictable. We then repeatedly step the observation step along a replay sequence, using
-the recorded
-actions, and update the world-model parameters $\phi$.
+This loss formulation also why we separate the KL between the prior and posterior into two different
+terms rather than comparing them to each other just in one - the unequal weights put stronger
+pressure on prediction to catch up with evidence than on evidence to become predictable. We then
+repeatedly step the observation step along a replay sequence, using the recorded actions, and update
+the world-model parameters $\phi$.
 
 ## Generating Imagined Trajectories
 
 Now that we have learned a way to predict the evolution of the system from actions and initial
-state,
-we can put it to use for learning behaviours. This process is called **imagination**.
+state, we can put it to use for learning behaviours. This process is called **imagination**.
 
 Let's start from a state inferred from replay, detach it from the model-training graph, and call it
-$\hat s_0$ (the hat marks imagined quantities).  The different indices may be confusing, but what
+$\hat s_0$ (the hat marks imagined quantities). The different indices may be confusing, but what
 we're saying is to take the state at real trajectory time $t$, and use it as the starting state of
 imagination.
 
@@ -209,16 +185,14 @@ back into the actor produces another action, then another state, and so on until
 horizon $H$.
 
 Notice that there is now no future real observation $x_{t+k}$ to encode as there was during training
-of the world model. The posterior
-has handed off to the prior, and we now rely on it to accurately estimate the agent state during the
-imagined trajectory.
-An imagined trajectory is hence a sequence of compact states, actions,
-predicted rewards, and continuation probabilities.
+of the world model. The posterior has handed off to the prior, and we now rely on it to accurately
+estimate the agent state during the imagined trajectory. An imagined trajectory is hence a sequence
+of compact states, actions, predicted rewards, and continuation probabilities.
 
 ## Training the Actor and Critic
 
-The actor and critic are two networks, with the actor choosing the action from a given state
-and the critic scoring the value of states under the current actor.
+The actor and critic are two networks, with the actor choosing the action from a given state and the
+critic scoring the value of states under the current actor.
 
 Our rollout is finite, so we cannot simply wait for every future reward. At its end, we
 **bootstrap** from the critic, using its estimated value of being at the terminal state in the
@@ -236,11 +210,10 @@ the general equation where we see a trajectory starting from state $s_0$ and tak
 ### Computing Return Targets
 
 In the example, we computed the return target using all the imagined rewards and the critic’s
-estimate at the end of the rollout. More generally, we can combine two estimates of future
-return: the critic’s prediction at the next state, and a longer estimate built from rewards
-predicted by the world model. This lets imagined experience improve the critic while the
-critic accounts for rewards beyond the rollout horizon. Dreamer balances these estimates
-using a $\lambda$-return:
+estimate at the end of the rollout. More generally, we can combine two estimates of future return:
+the critic’s prediction at the next state, and a longer estimate built from rewards predicted by the
+world model. This lets imagined experience improve the critic while the critic accounts for rewards
+beyond the rollout horizon. Dreamer balances these estimates using a $\lambda$-return:
 
 $$
 G_k=\hat r_{k+1}+\gamma\hat c_{k+1}
@@ -249,8 +222,7 @@ $$
 
 The first term is the predicted arriving reward. The rest is a discounted estimate of what comes
 after it. Continuation $\hat c_{k+1}$ gates that future contribution, since a terminal transition
-has no
-future return to account for.
+has no future return to account for.
 
 The term $v_{k+1}$ asks the critic directly. The term $G_{k+1}$ uses more of the rollout. With
 $\lambda=0$, we use one reward and the next critic value; with $\lambda=1$, we use the remaining
@@ -260,9 +232,8 @@ the longer estimate.
 ### Training the Critic
 
 The critic’s job is to predict $G_k$ from $\hat s_k$. V3 represents returns with probabilities over
-fixed, exponentially spaced bins. Its scalar
-value is the probability-weighted mean of those bin positions. I'll explain this design choice after
-a brief example:
+fixed, exponentially spaced bins. Its scalar value is the probability-weighted mean of those bin
+positions. I'll explain this design choice after a brief example:
 
 A target between two neighboring bins is encoded with two nonzero weights. For example, a target of
 $3$ between bins $2$ and $6$ assigns them weights $0.75$ and $0.25$. Cross-entropy trains the critic
@@ -289,16 +260,15 @@ value loss on replay trajectories.
 
 ### Training the Actor
 
-In order to refine its policy, the actor considers whether the sampled action
-lead to a better imagined outcome than the critic expected:
+In order to refine its policy, the actor considers whether the sampled action lead to a better
+imagined outcome than the critic expected:
 
 $$
 A_k=G_k-v_\psi(\hat s_k).
 $$
 
 A positive advantage pushes the sampled action’s log probability up while a negative advantage
-pushes it
-down. Try changing either side of that comparison:
+pushes it down. Try changing either side of that comparison:
 
 <ReturnExplorer />
 
@@ -316,17 +286,14 @@ $$
 $$
 
 Entropy $\mathcal H$ encourages exploration, the advantage term rewards actions with better sampled
-outcomes. In
-this V3 update, and each timestep $k$ is weighted by the probability of it being reached $w_k$ that
-we defined earlier.
+outcomes. In this V3 update, and each timestep $k$ is weighted by the probability of it being
+reached $w_k$ that we defined earlier.
 
 ## Inference
 
 After all that imagination and behaviour training, inference is pleasantly short. We update memory
-from the previous state and
-executed action, encode the new observation, sample the observation-informed latent, and pass the
-state
-to the actor and execute its action.
+from the previous state and executed action, encode the new observation, sample the
+observation-informed latent, and pass the state to the actor and execute its action.
 
 $$
 x_t\longrightarrow q_\phi(z_t\mid h_t,e_\phi(x_t))
@@ -335,15 +302,14 @@ x_t\longrightarrow q_\phi(z_t\mid h_t,e_\phi(x_t))
 \longrightarrow a_t.
 $$
 
-Here, we use the observation encoder and posterior learned during world model training since
-real observations keep arriving during interaction with the environment. The observation decoder,
-reward head, and critic aren't used in inference.
+Here, we use the observation encoder and posterior learned during world model training since real
+observations keep arriving during interaction with the environment. The observation decoder, reward
+head, and critic aren't used in inference.
 
 ## Gradients Through Categorical Sampling
 
 There is one small puzzle hidden in the diagrams that we glossed over - if $z_t$ is sampled from
-categorical
-distributions, how can reconstruction gradients train the encoder?
+categorical distributions, how can reconstruction gradients train the encoder?
 
 V3 uses a **straight-through estimator**. For a toy three-category factor, let the probabilities be
 $p=[0.1,0.7,0.2]$ and suppose the sampled one-hot code is $z_{\mathrm{sample}}=[0,1,0]$. Construct
@@ -356,9 +322,8 @@ In the forward pass, the probabilities cancel and the decoder receives the hard 
 the backward pass, the stopped term contributes no derivative, so the gradient follows the
 probabilities $p$ and then the softmax logits.
 
-This is a biased, surrogate gradient - certainly not an exact derivative. But the
-prior-posterior KL comparison doesn't need this trick since it operates on the
-distributions directly.
+This is a biased, surrogate gradient - certainly not an exact derivative. But the prior-posterior KL
+comparison doesn't need this trick since it operates on the distributions directly.
 
 ## References
 

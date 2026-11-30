@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Formats committed .mdx files to <= 100 columns and amends HEAD cleanly.
+
+set -euo pipefail
+
+if [ "${SKIP_POST_COMMIT_FORMAT:-0}" = "1" ]; then
+  exit 0
+fi
+
+GIT_DIR="$(git rev-parse --git-dir)"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+# Do not amend automatically in the middle of a rebase, merge, or cherry-pick.
+if [ -f "$GIT_DIR/MERGE_HEAD" ] || [ -f "$GIT_DIR/CHERRY_PICK_HEAD" ] || \
+   [ -d "$GIT_DIR/rebase-merge" ] || [ -d "$GIT_DIR/rebase-apply" ]; then
+  exit 0
+fi
+
+AMEND=0
+while IFS= read -r -d '' file; do
+  full="$REPO_ROOT/$file"
+  [ -f "$full" ] || continue
+
+  if git diff --quiet -- "$file"; then
+    if ! python3 "$REPO_ROOT/scripts/format_mdx.py" --check "$full" >/dev/null 2>&1; then
+      python3 "$REPO_ROOT/scripts/format_mdx.py" "$full"
+      git add -- "$file"
+      AMEND=1
+    fi
+  else
+    # File has unstaged working-tree edits (e.g. partial stage); format working copy without sweeping unstaged hunks into HEAD.
+    python3 "$REPO_ROOT/scripts/format_mdx.py" "$full" || true
+    echo "post-commit: formatted working copy of $file (skipped auto-amend due to unstaged changes)" >&2
+  fi
+done < <(git diff-tree --no-commit-id --name-only -r --diff-filter=ACMR -z HEAD -- '*.mdx')
+
+if [ "$AMEND" = "1" ]; then
+  SKIP_POST_COMMIT_FORMAT=1 git commit --amend --no-edit --no-verify -q
+fi

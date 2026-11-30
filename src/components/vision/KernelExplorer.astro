@@ -1,0 +1,525 @@
+<figure class="kernel-workbench" data-kernel-explorer>
+  <div class="figure-heading">
+    <span>Spatial Filter Playground</span>
+  </div>
+
+  <div class="workbench-controls">
+    <div class="row">
+      <div class="ctl-block">
+        <span class="ctl-label">Scene</span>
+        <div class="viz-seg" role="group" aria-label="Test image">
+          <button type="button" data-scene="pad" aria-pressed="true">landing pad</button>
+          <button type="button" data-scene="shapes" aria-pressed="false">shapes &amp; ramp</button>
+          <button type="button" data-scene="horizon" aria-pressed="false">horizon &amp; poles</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="ctl-block">
+        <span class="ctl-label">Preset</span>
+        <div class="viz-seg" role="group" aria-label="Kernel preset">
+          <button type="button" data-preset="sobelX" aria-pressed="true">sobel x</button>
+          <button type="button" data-preset="sobelY" aria-pressed="false">sobel y</button>
+          <button type="button" data-preset="gradMag" aria-pressed="false">|∇I|</button>
+          <button type="button" data-preset="gaussian" aria-pressed="false">gaussian</button>
+          <button type="button" data-preset="box" aria-pressed="false">box</button>
+          <button type="button" data-preset="laplacian" aria-pressed="false">laplacian</button>
+          <button type="button" data-preset="sharpen" aria-pressed="false">sharpen</button>
+          <button type="button" data-preset="identity" aria-pressed="false">identity</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="row sliders-and-matrix">
+      <div class="sliders-col">
+        <label class="slider-row">
+          <span>Sensor noise σ</span>
+          <output data-noise-out>0.06</output>
+          <input type="range" min="0" max="0.30" step="0.01" value="0.06" data-noise />
+        </label>
+        <label class="slider-row">
+          <span>Scanline row y</span>
+          <output data-scan-out>48</output>
+          <input type="range" min="4" max="91" step="1" value="48" data-scan />
+        </label>
+      </div>
+
+      <div class="matrix-editor">
+        <span class="ctl-label">Editable 3×3 weights</span>
+        <div class="k-inputs" data-k-inputs>
+          <input type="number" step="0.5" value="-1" aria-label="Kernel row 1 col 1" />
+          <input type="number" step="0.5" value="0" aria-label="Kernel row 1 col 2" />
+          <input type="number" step="0.5" value="1" aria-label="Kernel row 1 col 3" />
+          <input type="number" step="0.5" value="-2" aria-label="Kernel row 2 col 1" />
+          <input type="number" step="0.5" value="0" aria-label="Kernel row 2 col 2" />
+          <input type="number" step="0.5" value="2" aria-label="Kernel row 2 col 3" />
+          <input type="number" step="0.5" value="-1" aria-label="Kernel row 3 col 1" />
+          <input type="number" step="0.5" value="0" aria-label="Kernel row 3 col 3" />
+          <input type="number" step="0.5" value="1" aria-label="Kernel row 3 col 3" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="canvases-row">
+    <div class="img-panel">
+      <p class="panel-cap">Input image X</p>
+      <canvas width="240" height="240" data-in-canvas role="img" aria-label="Noisy input scene"></canvas>
+    </div>
+    <div class="img-panel">
+      <p class="panel-cap">Output Y = X ⋆ K</p>
+      <canvas width="240" height="240" data-out-canvas role="img" aria-label="Filtered output feature map"></canvas>
+    </div>
+  </div>
+
+  <div class="scanline-wrap">
+    <p class="panel-cap">1D intensity slice along dashed scanline</p>
+    <canvas data-profile-canvas role="img" aria-label="1D scanline comparison of input and filtered output"></canvas>
+  </div>
+</figure>
+
+<script>
+  import { fitCanvas, redrawOn, theme } from '../../lib/viz';
+
+  const N = 96;
+
+  type Preset = { weights: number[]; scale: number; isGradMag?: boolean };
+  const PRESETS: Record<string, Preset> = {
+    sobelX: { weights: [-1, 0, 1, -2, 0, 2, -1, 0, 1], scale: 0.25 },
+    sobelY: { weights: [-1, -2, -1, 0, 0, 0, 1, 2, 1], scale: 0.25 },
+    gradMag: { weights: [-1, 0, 1, -2, 0, 2, -1, 0, 1], scale: 0.25, isGradMag: true },
+    gaussian: { weights: [1, 2, 1, 2, 4, 2, 1, 2, 1], scale: 1 / 16 },
+    box: { weights: [1, 1, 1, 1, 1, 1, 1, 1, 1], scale: 1 / 9 },
+    laplacian: { weights: [0, 1, 0, 1, -4, 1, 0, 1, 0], scale: 1 },
+    sharpen: { weights: [0, -1, 0, -1, 5, -1, 0, -1, 0], scale: 1 },
+    identity: { weights: [0, 0, 0, 0, 1, 0, 0, 0, 0], scale: 1 },
+  };
+
+  // Deterministic pseudo-random Gaussian noise buffer
+  const noiseBuf = new Float32Array(N * N);
+  {
+    let s = 42;
+    const rnd = () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
+    for (let i = 0; i < N * N; i++) {
+      const u1 = Math.max(1e-6, rnd());
+      const u2 = rnd();
+      noiseBuf[i] = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    }
+  }
+
+  const buildCleanScene = (kind: string): Float32Array => {
+    const img = new Float32Array(N * N);
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        let v = 0.16;
+        if (kind === 'pad') {
+          // Subtle tarmac texture + circular helipad ring + crisp 'H' marker
+          v = 0.18 + 0.04 * Math.sin(x * 0.25) * Math.cos(y * 0.25);
+          const dx = x - 48;
+          const dy = y - 48;
+          const r = Math.hypot(dx, dy);
+          if (r >= 31 && r <= 35) v = 0.86;
+          else if (r < 31) v = 0.24;
+          const inLeftBar = x >= 33 && x <= 40 && y >= 28 && y <= 68;
+          const inRightBar = x >= 56 && x <= 63 && y >= 28 && y <= 68;
+          const inCrossBar = x >= 33 && x <= 63 && y >= 45 && y <= 51;
+          if (inLeftBar || inRightBar || inCrossBar) v = 0.94;
+        } else if (kind === 'shapes') {
+          // Smooth horizontal ramp + bright square + circle + thin diagonal bar
+          v = 0.1 + 0.25 * (x / N);
+          if (x >= 14 && x <= 40 && y >= 16 && y <= 44) v = 0.88;
+          if (Math.hypot(x - 68, y - 34) <= 15) v = 0.92;
+          if (y >= 62 && y <= 82 && x >= 16 && x <= 80) {
+            v = ((Math.floor((x - 16) / 8) % 2) === 0) ? 0.86 : 0.15;
+          }
+        } else {
+          // Horizon + vertical poles + landing structure
+          const horizonY = 44 + Math.round(0.08 * (x - 48));
+          v = y < horizonY ? 0.78 - 0.18 * (y / 48) : 0.22 + 0.12 * ((y - horizonY) / 52);
+          // Sun disc
+          if (Math.hypot(x - 74, y - 20) <= 8) v = 0.98;
+          // Vertical obstacle poles
+          if ((x >= 22 && x <= 25 && y >= 20 && y <= 76) || (x >= 50 && x <= 54 && y >= 28 && y <= 82)) {
+            v = 0.10;
+          }
+        }
+        img[y * N + x] = v;
+      }
+    }
+    return img;
+  };
+
+  const convolve3x3 = (src: Float32Array, w: number[], scale: number): Float32Array => {
+    const out = new Float32Array(N * N);
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        let acc = 0;
+        for (let u = -1; u <= 1; u++) {
+          const yy = Math.min(N - 1, Math.max(0, y + u));
+          for (let v = -1; v <= 1; v++) {
+            const xx = Math.min(N - 1, Math.max(0, x + v));
+            acc += src[yy * N + xx] * w[(u + 1) * 3 + (v + 1)];
+          }
+        }
+        out[y * N + x] = acc * scale;
+      }
+    }
+    return out;
+  };
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-kernel-explorer]')) {
+    const inCanvas = root.querySelector<HTMLCanvasElement>('[data-in-canvas]')!;
+    const outCanvas = root.querySelector<HTMLCanvasElement>('[data-out-canvas]')!;
+    const profileCanvas = root.querySelector<HTMLCanvasElement>('[data-profile-canvas]')!;
+    const noiseSlider = root.querySelector<HTMLInputElement>('[data-noise]')!;
+    const scanSlider = root.querySelector<HTMLInputElement>('[data-scan]')!;
+    const noiseOut = root.querySelector<HTMLOutputElement>('[data-noise-out]')!;
+    const scanOut = root.querySelector<HTMLOutputElement>('[data-scan-out]')!;
+    const kInputs = [...root.querySelectorAll<HTMLInputElement>('[data-k-inputs] input')];
+
+    let scene = 'pad';
+    let activePreset: string | null = 'sobelX';
+    let scale = PRESETS.sobelX.scale;
+
+    const loadPreset = (key: string) => {
+      activePreset = key;
+      const p = PRESETS[key];
+      scale = p.scale;
+      p.weights.forEach((val, idx) => {
+        kInputs[idx].value = String(val);
+        kInputs[idx].disabled = Boolean(p.isGradMag);
+      });
+      root.querySelectorAll('[data-preset]').forEach((b) =>
+        b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.preset === key)),
+      );
+    };
+
+    const drawGridToCanvas = (
+      canvas: HTMLCanvasElement,
+      data: Float32Array,
+      mode: 'input' | 'signed',
+      scanY: number,
+    ) => {
+      const ctx = canvas.getContext('2d')!;
+      const off = document.createElement('canvas');
+      off.width = N;
+      off.height = N;
+      const octx = off.getContext('2d')!;
+      const imgData = octx.createImageData(N, N);
+      const px = imgData.data;
+
+      for (let i = 0; i < N * N; i++) {
+        const val = data[i];
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        if (mode === 'input') {
+          const c = Math.round(Math.max(0, Math.min(1, val)) * 255);
+          r = c;
+          g = c;
+          b = c;
+        } else {
+          // Signed diverging map: negative -> coral (#e05a47), 0 -> neutral (#eceef2 / dark neutral), positive -> purple (#6e56af)
+          const clamped = Math.max(-1, Math.min(1, val * 1.35));
+          if (clamped >= 0) {
+            const t = clamped;
+            r = Math.round(236 * (1 - t) + 98 * t);
+            g = Math.round(238 * (1 - t) + 72 * t);
+            b = Math.round(242 * (1 - t) + 178 * t);
+          } else {
+            const t = -clamped;
+            r = Math.round(236 * (1 - t) + 218 * t);
+            g = Math.round(238 * (1 - t) + 82 * t);
+            b = Math.round(242 * (1 - t) + 64 * t);
+          }
+        }
+        px[i * 4] = r;
+        px[i * 4 + 1] = g;
+        px[i * 4 + 2] = b;
+        px[i * 4 + 3] = 255;
+      }
+
+      octx.putImageData(imgData, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
+
+      // Draw dashed scanline marker
+      const sy = ((scanY + 0.5) / N) * canvas.height;
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = mode === 'signed' ? '#1f2428' : '#2dd4bf';
+      ctx.beginPath();
+      ctx.moveTo(0, sy);
+      ctx.lineTo(canvas.width, sy);
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    const update = () => {
+      const sigma = Number(noiseSlider.value);
+      const scanY = Number(scanSlider.value);
+      noiseOut.value = sigma.toFixed(2);
+      scanOut.value = String(scanY);
+
+      const clean = buildCleanScene(scene);
+      const noisy = new Float32Array(N * N);
+      for (let i = 0; i < N * N; i++) {
+        noisy[i] = Math.max(0, Math.min(1, clean[i] + sigma * noiseBuf[i]));
+      }
+
+      const weights = kInputs.map((inp) => Number(inp.value) || 0);
+      const isGradMag = activePreset === 'gradMag';
+      let filtered: Float32Array;
+
+      if (isGradMag) {
+        const gx = convolve3x3(noisy, PRESETS.sobelX.weights, 0.25);
+        const gy = convolve3x3(noisy, PRESETS.sobelY.weights, 0.25);
+        filtered = new Float32Array(N * N);
+        for (let i = 0; i < N * N; i++) filtered[i] = Math.hypot(gx[i], gy[i]);
+      } else {
+        filtered = convolve3x3(noisy, weights, scale);
+      }
+
+      drawGridToCanvas(inCanvas, noisy, 'input', scanY);
+      drawGridToCanvas(outCanvas, filtered, 'signed', scanY);
+
+      // Draw 1D scanline profile
+      const t = theme();
+      const { ctx, width } = fitCanvas(profileCanvas, 128);
+      const padL = 36;
+      const padR = 12;
+      const padT = 12;
+      const padB = 20;
+      const plotW = Math.max(60, width - padL - padR);
+      const plotH = 128 - padT - padB;
+
+      const yMin = isGradMag ? 0.0 : -1.0;
+      const yMax = 1.15;
+      const xToPx = (x: number) => padL + (x / (N - 1)) * plotW;
+      const yToPx = (v: number) => padT + (1 - (v - yMin) / (yMax - yMin)) * plotH;
+
+      // Zero & unit reference lines
+      ctx.strokeStyle = t.line;
+      ctx.lineWidth = 1;
+      for (const ref of yMin < 0 ? [-0.5, 0, 0.5, 1.0] : [0, 0.5, 1.0]) {
+        const py = Math.round(yToPx(ref)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(padL, py);
+        ctx.lineTo(padL + plotW, py);
+        ctx.stroke();
+        ctx.fillStyle = t.muted;
+        ctx.font = `10px ${t.mono}`;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(ref.toFixed(1), padL - 5, py);
+      }
+
+      // Input profile
+      ctx.strokeStyle = t.muted;
+      ctx.globalAlpha = 0.7;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      for (let x = 0; x < N; x++) {
+        const v = noisy[scanY * N + x];
+        const px = xToPx(x);
+        const py = yToPx(v);
+        x === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      // Output profile
+      ctx.strokeStyle = t.accent;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      for (let x = 0; x < N; x++) {
+        const v = Math.max(yMin, Math.min(yMax, filtered[scanY * N + x]));
+        const px = xToPx(x);
+        const py = yToPx(v);
+        x === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // Legend
+      ctx.font = `11px ${t.mono}`;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = t.muted;
+      ctx.fillText('input X', padL + plotW - 88, 2);
+      ctx.fillStyle = t.accent;
+      ctx.fillText('output Y', padL + plotW - 4, 2);
+    };
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-scene]')) {
+      b.addEventListener('click', () => {
+        scene = b.dataset.scene!;
+        root.querySelectorAll('[data-scene]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        update();
+      });
+    }
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-preset]')) {
+      b.addEventListener('click', () => {
+        loadPreset(b.dataset.preset!);
+        update();
+      });
+    }
+    for (const inp of kInputs) {
+      inp.addEventListener('input', () => {
+        activePreset = null;
+        scale = 1;
+        root.querySelectorAll('[data-preset]').forEach((el) => el.setAttribute('aria-pressed', 'false'));
+        update();
+      });
+    }
+    noiseSlider.addEventListener('input', update);
+    scanSlider.addEventListener('input', update);
+
+    loadPreset('sobelX');
+    redrawOn(profileCanvas, update);
+  }
+</script>
+
+<style>
+  .kernel-workbench {
+    margin: 2.8rem 0;
+    padding: 1.25rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .workbench-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    margin-bottom: 1.2rem;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem 1.2rem;
+  }
+  .ctl-block {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .sliders-and-matrix {
+    justify-content: space-between;
+    padding-top: 0.35rem;
+  }
+  .sliders-col {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    flex: 1;
+    min-width: 13rem;
+  }
+  .slider-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.25rem 0.6rem;
+    font-family: var(--mono);
+    font-size: 0.77rem;
+    color: var(--muted);
+  }
+  .slider-row output {
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  .slider-row input[type='range'] {
+    grid-column: 1 / -1;
+    width: 100%;
+    accent-color: var(--accent);
+    margin: 0;
+  }
+  .matrix-editor {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .k-inputs {
+    display: grid;
+    grid-template-columns: repeat(3, 3.2rem);
+    gap: 4px;
+  }
+  .k-inputs input {
+    width: 100%;
+    padding: 0.25rem 0.2rem;
+    text-align: center;
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+  }
+  .k-inputs input:disabled {
+    opacity: 0.55;
+  }
+  .canvases-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    justify-items: center;
+  }
+  .img-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+    width: 100%;
+  }
+  .img-panel canvas {
+    width: 100%;
+    max-width: 248px;
+    aspect-ratio: 1;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    image-rendering: pixelated;
+  }
+  .panel-cap {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  .scanline-wrap {
+    margin-top: 1rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--line);
+  }
+  .scanline-wrap canvas {
+    display: block;
+    width: 100%;
+    margin-top: 0.3rem;
+  }
+  @media (max-width: 560px) {
+    .canvases-row {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

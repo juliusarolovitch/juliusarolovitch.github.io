@@ -1,0 +1,68 @@
+\documentclass[border=10pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\tikzset{
+  slice/.style={draw=blue,fill=blue!6,rounded corners=1.5pt,thick},
+  patch/.style={draw=orange,fill=orange!22,rounded corners=1pt,thick},
+  kslice/.style={draw=purple,fill=purple!10,rounded corners=1.5pt,thick},
+  oslice/.style={draw=blue!70!gray,fill=blue!4,rounded corners=1.5pt,thick},
+  mslice/.style={draw=green,fill=green!12,rounded corners=1.5pt,thick},
+  arr/.style={-{Latex[length=2.1mm]},thick,draw=blue},
+  lab/.style={font=\scriptsize,text=gray,align=center},
+  head/.style={font=\small,text=black,align=center}
+}
+\begin{document}
+\begin{tikzpicture}
+
+% --- Input Volume X (C_in slices) ---
+\foreach \d/\op in {0.52/5, 0.26/8, 0.0/12} {
+  \draw[draw=blue,fill=blue!\op,rounded corners=1.5pt,thick]
+    (\d,\d) rectangle ++(2.35,2.35);
+}
+% Highlighted receptive prism across all C_in slices
+\foreach \d in {0.52, 0.26, 0.0} {
+  \draw[patch] (\d+0.42,\d+1.05) rectangle ++(0.82,0.82);
+}
+\draw[orange,densely dashed,thin] (0.42,1.05) -- (0.94,1.57);
+\draw[orange,densely dashed,thin] (1.24,1.87) -- (1.76,2.39);
+\draw[orange,densely dashed,thin] (1.24,1.05) -- (1.76,1.57);
+\draw[orange,densely dashed,thin] (0.42,1.87) -- (0.94,2.39);
+
+\node[head] at (1.42,-0.52) {Input volume $X$};
+\node[lab] at (1.42,-0.98) {$C_{\mathrm{in}}\times H\times W$};
+\node[lab,text=orange] at (1.42,3.35) {patch across \emph{all} $C_{\mathrm{in}}$\\$C_{\mathrm{in}}\times k_h\times k_w$};
+
+% --- Arrow 1 ---
+\draw[arr] (3.15,1.45) -- node[above,lab]{inner product\\$+b_m$} (4.55,1.45);
+
+% --- Filter m (one 3D kernel out of C_out) ---
+\foreach \d in {0.44, 0.22, 0.0} {
+  \draw[kslice] (4.85+\d,0.95+\d) rectangle ++(1.05,1.05);
+}
+\node[lab,text=purple] at (5.60,2.92) {filter $m$ of $C_{\mathrm{out}}$\\(each a full 3D block)};
+
+\node[head] at (5.60,-0.52) {Filter $W^{(m)}$};
+\node[lab] at (5.60,-0.98) {$C_{\mathrm{in}}\times k_h\times k_w$};
+
+% --- Arrow 2 ---
+\draw[arr,draw=green] (6.65,1.45) -- node[above,lab]{writes slice $m$\\at $(i,j)$} (8.15,1.45);
+
+% --- Output Volume Y (C_out slices) ---
+\draw[oslice] (8.95,0.68) rectangle ++(2.05,2.05);
+\draw[oslice] (8.70,0.43) rectangle ++(2.05,2.05);
+\draw[mslice] (8.45,0.18) rectangle ++(2.05,2.05);
+\draw[oslice,fill opacity=0.35] (8.20,-0.07) rectangle ++(2.05,2.05);
+
+% Single scalar cell on slice m
+\filldraw[draw=green!80!black,fill=green!45,thick,rounded corners=0.8pt]
+  (8.88,1.18) rectangle ++(0.36,0.36);
+
+\node[lab,text=green!75!black] (slbl) at (9.62,3.22) {output slice $Y[m,:,:]$};
+\draw[green!75!black,thin] (slbl.south) -- (9.22,2.23);
+
+\node[head] at (9.62,-0.52) {Output volume $Y$};
+\node[lab] at (9.62,-0.98) {$C_{\mathrm{out}}\times H_{\mathrm{out}}\times W_{\mathrm{out}}$};
+
+\end{tikzpicture}
+\end{document}

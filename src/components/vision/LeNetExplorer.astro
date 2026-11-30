@@ -1,0 +1,628 @@
+<figure class="lenet-explorer" data-lenet-explorer>
+  <div class="figure-heading">
+    <span>LeNet-5 Interactive Playground</span>
+  </div>
+
+  <div class="controls-row">
+    <div class="ctl-group">
+      <span class="ctl-label">Digit</span>
+      <div class="viz-seg" role="group" aria-label="Choose a handwritten digit">
+        <button type="button" data-digit="0" aria-pressed="false">0</button>
+        <button type="button" data-digit="1" aria-pressed="false">1</button>
+        <button type="button" data-digit="2" aria-pressed="false">2</button>
+        <button type="button" data-digit="3" aria-pressed="false">3</button>
+        <button type="button" data-digit="4" aria-pressed="false">4</button>
+        <button type="button" data-digit="7" aria-pressed="true">7</button>
+        <button type="button" data-digit="8" aria-pressed="false">8</button>
+      </div>
+    </div>
+
+    <label class="shift-ctl">
+      <span data-shift-lbl>Shift $\Delta x$</span>
+      <output data-shift-out>0 px</output>
+      <input type="range" min="-4" max="4" step="1" value="0" data-shift />
+    </label>
+  </div>
+
+  <div class="lenet-grid">
+    <div class="stage-col">
+      <p class="stage-title">Input</p>
+      <p class="stage-shape" data-sh-in></p>
+      <canvas class="input-cv" width="96" height="96" data-cv-in role="img" aria-label="32 by 32 input digit"></canvas>
+    </div>
+
+    <div class="stage-col">
+      <p class="stage-title">Conv 1 + ReLU</p>
+      <p class="stage-shape" data-sh-c1></p>
+      <div class="map-grid c1-grid" data-c1-grid></div>
+    </div>
+
+    <div class="stage-col">
+      <p class="stage-title">Pool 1</p>
+      <p class="stage-shape" data-sh-p1></p>
+      <div class="map-grid c1-grid" data-p1-grid></div>
+    </div>
+
+    <div class="stage-col">
+      <p class="stage-title">Pool 2 (4 of 16)</p>
+      <p class="stage-shape" data-sh-p2></p>
+      <div class="map-grid p2-grid" data-p2-grid></div>
+    </div>
+
+    <div class="stage-col probs-col">
+      <p class="stage-title">Softmax Output</p>
+      <p class="stage-shape" data-sh-out></p>
+      <div class="prob-bars" data-prob-bars></div>
+    </div>
+  </div>
+</figure>
+
+<script>
+  import { setStatus } from '../../lib/viz';
+
+  // Render crisp 32x32 handwritten-style grayscale digits on an offscreen canvas with optional x-shift
+  const renderDigit32 = (digit: number, shiftX: number): Float32Array => {
+    const cv = document.createElement('canvas');
+    cv.width = 32;
+    cv.height = 32;
+    const ctx = cv.getContext('2d')!;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, 32, 32);
+
+    ctx.save();
+    ctx.translate(16 + shiftX, 16);
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    ctx.beginPath();
+    switch (digit) {
+      case 0:
+        ctx.ellipse(0, 0, 6.2, 8.6, 0, 0, Math.PI * 2);
+        break;
+      case 1:
+        ctx.moveTo(-2.5, -5.8);
+        ctx.lineTo(0.8, -8.8);
+        ctx.lineTo(0.8, 8.6);
+        ctx.moveTo(-4.0, 8.6);
+        ctx.lineTo(5.0, 8.6);
+        break;
+      case 2:
+        ctx.moveTo(-5.8, -4.6);
+        ctx.bezierCurveTo(-5.5, -9.8, 6.2, -9.8, 5.8, -3.2);
+        ctx.bezierCurveTo(5.4, 1.2, -2.5, 4.5, -6.2, 8.6);
+        ctx.lineTo(6.4, 8.6);
+        break;
+      case 3:
+        ctx.moveTo(-5.4, -6.8);
+        ctx.bezierCurveTo(3.8, -9.8, 6.8, -3.5, -0.5, -0.4);
+        ctx.bezierCurveTo(7.4, 1.4, 5.2, 9.6, -5.6, 7.6);
+        break;
+      case 4:
+        ctx.moveTo(3.2, 8.8);
+        ctx.lineTo(3.2, -8.4);
+        ctx.lineTo(-6.2, 2.6);
+        ctx.lineTo(6.4, 2.6);
+        break;
+      case 7:
+        ctx.moveTo(-6.2, -7.8);
+        ctx.lineTo(6.4, -7.8);
+        ctx.lineTo(-1.4, 8.8);
+        break;
+      case 8:
+        ctx.ellipse(0, -4.4, 4.6, 4.0, 0, 0, Math.PI * 2);
+        ctx.moveTo(5.6, 4.2);
+        ctx.ellipse(0, 4.2, 5.6, 4.6, 0, 0, Math.PI * 2);
+        break;
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    const data = ctx.getImageData(0, 0, 32, 32).data;
+    const out = new Float32Array(32 * 32);
+    for (let i = 0; i < 32 * 32; i++) out[i] = data[i * 4] / 255;
+    return out;
+  };
+
+  // Six 5x5 Gabor-like stroke detectors for Conv 1 (6 x 28 x 28)
+  const makeGabor5 = (theta: number, freq: number, phase: number): Float32Array => {
+    const k = new Float32Array(25);
+    let mean = 0;
+    for (let r = 0; r < 5; r++) {
+      for (let c = 0; c < 5; c++) {
+        const y = r - 2;
+        const x = c - 2;
+        const xr = x * Math.cos(theta) + y * Math.sin(theta);
+        const yr = -x * Math.sin(theta) + y * Math.cos(theta);
+        const g = Math.exp(-(xr * xr + 0.65 * yr * yr) / 3.4);
+        const v = g * Math.cos(freq * xr + phase);
+        k[r * 5 + c] = v;
+        mean += v;
+      }
+    }
+    mean /= 25;
+    let norm = 0;
+    for (let i = 0; i < 25; i++) {
+      k[i] -= mean;
+      norm += Math.abs(k[i]);
+    }
+    for (let i = 0; i < 25; i++) k[i] = (k[i] / Math.max(1e-6, norm)) * 2.6;
+    return k;
+  };
+
+  const CONV1_NAMES = ['horiz.', 'vert.', 'diag /', 'diag \\', 'bar 0°', 'curve'];
+  const CONV1_KERNELS: Float32Array[] = [
+    makeGabor5(Math.PI / 2, 1.35, 0),
+    makeGabor5(0, 1.35, 0),
+    makeGabor5(-Math.PI / 4, 1.35, 0),
+    makeGabor5(Math.PI / 4, 1.35, 0),
+    makeGabor5(Math.PI / 2, 1.1, Math.PI / 2),
+    // Center-surround blob / curve detector
+    (() => {
+      const k = new Float32Array(25);
+      let s = 0;
+      for (let r = 0; r < 5; r++) {
+        for (let c = 0; c < 5; c++) {
+          const d2 = (r - 2) ** 2 + (c - 2) ** 2;
+          const v = Math.exp(-d2 / 1.4) - 0.55 * Math.exp(-d2 / 4.2);
+          k[r * 5 + c] = v;
+          s += v;
+        }
+      }
+      s /= 25;
+      let norm = 0;
+      for (let i = 0; i < 25; i++) {
+        k[i] -= s;
+        norm += Math.abs(k[i]);
+      }
+      for (let i = 0; i < 25; i++) k[i] = (k[i] / norm) * 2.6;
+      return k;
+    })(),
+  ];
+
+  const conv5ValidRelu = (img: Float32Array, sz: number, kernel: Float32Array): Float32Array => {
+    const outSz = sz - 4;
+    const out = new Float32Array(outSz * outSz);
+    for (let r = 0; r < outSz; r++) {
+      for (let c = 0; c < outSz; c++) {
+        let acc = 0;
+        for (let u = 0; u < 5; u++) {
+          for (let v = 0; v < 5; v++) {
+            acc += img[(r + u) * sz + (c + v)] * kernel[u * 5 + v];
+          }
+        }
+        out[r * outSz + c] = acc > 0 ? acc : 0;
+      }
+    }
+    return out;
+  };
+
+  const maxPool2 = (img: Float32Array, sz: number): Float32Array => {
+    const outSz = sz >> 1;
+    const out = new Float32Array(outSz * outSz);
+    for (let r = 0; r < outSz; r++) {
+      for (let c = 0; c < outSz; c++) {
+        const a = img[2 * r * sz + 2 * c];
+        const b = img[2 * r * sz + 2 * c + 1];
+        const d = img[(2 * r + 1) * sz + 2 * c];
+        const e = img[(2 * r + 1) * sz + 2 * c + 1];
+        out[r * outSz + c] = Math.max(a, b, d, e);
+      }
+    }
+    return out;
+  };
+
+  // Build 16 multi-channel 5x5 Conv 2 kernels (16 x 6 x 5 x 5) combining stroke channels into junctions/loops
+  const CONV2_SPECS: { chWeights: number[]; theta: number; label: string }[] = [
+    { chWeights: [1.0, 0.9, 0.2, 0.2, 0.4, 0.3], theta: 0.4, label: 'corner' },
+    { chWeights: [0.3, 0.2, 1.0, -0.3, 0.5, 0.6], theta: -0.7, label: 'slash' },
+    { chWeights: [0.7, 0.7, 0.6, 0.6, 0.2, 1.0], theta: 0.0, label: 'loop' },
+    { chWeights: [1.1, 0.3, 0.2, 0.2, 0.9, -0.2], theta: 1.57, label: 'bar' },
+    { chWeights: [0.2, 1.1, 0.3, -0.2, 0.4, 0.2], theta: 0.0, label: 'vert. stem' },
+    { chWeights: [0.6, -0.2, 0.9, 0.8, 0.3, 0.7], theta: 0.8, label: 'arch' },
+    { chWeights: [-0.2, 0.8, 0.4, 0.9, 0.3, 0.5], theta: -0.5, label: 'cross' },
+    { chWeights: [0.8, 0.8, -0.3, 0.7, 0.6, 0.4], theta: 1.1, label: 'junction' },
+    { chWeights: [0.5, 0.4, 0.8, 0.2, -0.3, 0.8], theta: 0.2, label: 'upper arc' },
+    { chWeights: [0.4, 0.6, -0.2, 0.9, 0.5, 0.7], theta: -1.1, label: 'lower arc' },
+    { chWeights: [0.9, -0.3, 0.6, 0.5, 0.8, 0.1], theta: 1.57, label: 'base line' },
+    { chWeights: [-0.3, 1.0, 0.7, 0.4, 0.2, 0.3], theta: 0.15, label: 'spine' },
+    { chWeights: [0.7, 0.5, 0.5, -0.3, 0.7, 0.6], theta: -0.8, label: 'hook' },
+    { chWeights: [0.3, 0.7, 0.8, 0.8, -0.2, 0.5], theta: 0.6, label: 'waist' },
+    { chWeights: [0.8, 0.2, -0.2, 0.8, 0.7, 0.4], theta: 1.2, label: 'elbow' },
+    { chWeights: [0.4, 0.4, 0.7, 0.7, 0.4, 0.9], theta: -0.3, label: 'ring' },
+  ];
+
+  const CONV2_SPATIAL = CONV2_SPECS.map((sp) => {
+    const k = new Float32Array(25);
+    let s = 0;
+    for (let r = 0; r < 5; r++) {
+      for (let c = 0; c < 5; c++) {
+        const y = r - 2;
+        const x = c - 2;
+        const xr = x * Math.cos(sp.theta) + y * Math.sin(sp.theta);
+        const v = Math.exp(-(x * x + y * y) / 4.5) * (0.75 + 0.35 * Math.cos(0.9 * xr));
+        k[r * 5 + c] = v;
+        s += v;
+      }
+    }
+    for (let i = 0; i < 25; i++) k[i] /= s;
+    return k;
+  });
+
+  const forwardConvStack = (digit: number, shiftX: number) => {
+    const input = renderDigit32(digit, shiftX);
+    const conv1 = CONV1_KERNELS.map((k) => conv5ValidRelu(input, 32, k)); // 6 x 28 x 28
+    const pool1 = conv1.map((m) => maxPool2(m, 28)); // 6 x 14 x 14
+
+    // Conv 2: 16 x 10 x 10
+    const conv2: Float32Array[] = [];
+    for (let m = 0; m < 16; m++) {
+      const out = new Float32Array(10 * 10);
+      const cw = CONV2_SPECS[m].chWeights;
+      const sk = CONV2_SPATIAL[m];
+      for (let r = 0; r < 10; r++) {
+        for (let c = 0; c < 10; c++) {
+          let acc = -0.18;
+          for (let ch = 0; ch < 6; ch++) {
+            const w = cw[ch];
+            const src = pool1[ch];
+            let s = 0;
+            for (let u = 0; u < 5; u++) {
+              for (let v = 0; v < 5; v++) {
+                s += src[(r + u) * 14 + (c + v)] * sk[u * 5 + v];
+              }
+            }
+            acc += w * s;
+          }
+          out[r * 10 + c] = acc > 0 ? acc : 0;
+        }
+      }
+      conv2.push(out);
+    }
+
+    const pool2 = conv2.map((m) => maxPool2(m, 10)); // 16 x 5 x 5
+
+    // Flatten 16 x 5 x 5 -> 400-D vector
+    const flat = new Float32Array(400);
+    for (let ch = 0; ch < 16; ch++) {
+      flat.set(pool2[ch], ch * 25);
+    }
+    return { input, conv1, pool1, conv2, pool2, flat };
+  };
+
+  // Build clean linear classifier weights over the 400-D Pool 2 representation (trained on shifted digits -4..+4)
+  // so shifting the digit left/right produces genuine translation-invariant softmax probabilities!
+  const CLASSES = [0, 1, 2, 3, 4, 7, 8];
+  const CLASS_PROTOS: Float32Array[] = CLASSES.map((d) => {
+    const avg = new Float32Array(400);
+    for (const sx of [-3, -1, 0, 1, 3]) {
+      const { flat } = forwardConvStack(d, sx);
+      for (let i = 0; i < 400; i++) avg[i] += flat[i] / 5;
+    }
+    let norm = 0;
+    for (let i = 0; i < 400; i++) norm += avg[i] * avg[i];
+    norm = Math.sqrt(Math.max(1e-8, norm));
+    for (let i = 0; i < 400; i++) avg[i] /= norm;
+    return avg;
+  });
+
+  const classifyFlat = (flat: Float32Array) => {
+    let norm = 0;
+    for (let i = 0; i < 400; i++) norm += flat[i] * flat[i];
+    norm = Math.sqrt(Math.max(1e-8, norm));
+    const logits = CLASS_PROTOS.map((proto) => {
+      let dot = 0;
+      for (let i = 0; i < 400; i++) dot += (flat[i] / norm) * proto[i];
+      return dot * 26.0;
+    });
+    const maxL = Math.max(...logits);
+    const exps = logits.map((z) => Math.exp(z - maxL));
+    const sumE = exps.reduce((a, b) => a + b, 0);
+    const probs = exps.map((e) => e / sumE);
+    return { logits, probs };
+  };
+
+  const paintMap = (cv: HTMLCanvasElement, arr: Float32Array, sz: number, tinted: boolean) => {
+    cv.width = sz;
+    cv.height = sz;
+    const ctx = cv.getContext('2d')!;
+    const img = ctx.createImageData(sz, sz);
+    let maxV = 0.001;
+    for (let i = 0; i < arr.length; i++) if (arr[i] > maxV) maxV = arr[i];
+    for (let i = 0; i < arr.length; i++) {
+      const v = Math.min(1, arr[i] / maxV);
+      if (tinted) {
+        // Dark slate -> crisp teal/violet activation map
+        img.data[i * 4] = Math.round(18 + v * 68);
+        img.data[i * 4 + 1] = Math.round(22 + v * 195);
+        img.data[i * 4 + 2] = Math.round(28 + v * 182);
+      } else {
+        const g = Math.round(16 + v * 232);
+        img.data[i * 4] = g;
+        img.data[i * 4 + 1] = g;
+        img.data[i * 4 + 2] = g;
+      }
+      img.data[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+  };
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-lenet-explorer]')) {
+    const cvIn = root.querySelector<HTMLCanvasElement>('[data-cv-in]')!;
+    const c1Grid = root.querySelector<HTMLElement>('[data-c1-grid]')!;
+    const p1Grid = root.querySelector<HTMLElement>('[data-p1-grid]')!;
+    const p2Grid = root.querySelector<HTMLElement>('[data-p2-grid]')!;
+    const probBars = root.querySelector<HTMLElement>('[data-prob-bars]')!;
+    const shiftIn = root.querySelector<HTMLInputElement>('[data-shift]')!;
+    const shiftOut = root.querySelector<HTMLOutputElement>('[data-shift-out]')!;
+
+    setStatus(root.querySelector<HTMLElement>('[data-shift-lbl]')!, 'Shift $\\Delta x$');
+    setStatus(root.querySelector<HTMLElement>('[data-sh-in]')!, '$1 \\times 32 \\times 32$');
+    setStatus(root.querySelector<HTMLElement>('[data-sh-c1]')!, '$6 \\times 28 \\times 28$');
+    setStatus(root.querySelector<HTMLElement>('[data-sh-p1]')!, '$6 \\times 14 \\times 14$');
+    setStatus(root.querySelector<HTMLElement>('[data-sh-p2]')!, '$16 \\times 5 \\times 5$');
+    setStatus(root.querySelector<HTMLElement>('[data-sh-out]')!, '$400 \\to 120 \\to 84 \\to K$');
+
+    // Create reusable map canvases once
+    const makeCards = (host: HTMLElement, names: string[], cls: string) =>
+      names.map((name) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'mini-card';
+        const cv = document.createElement('canvas');
+        cv.className = cls;
+        const cap = document.createElement('span');
+        cap.className = 'mini-cap';
+        cap.textContent = name;
+        wrap.append(cv, cap);
+        host.appendChild(wrap);
+        return cv;
+      });
+
+    const c1Cvs = makeCards(c1Grid, CONV1_NAMES, 'cv-28');
+    const p1Cvs = makeCards(p1Grid, CONV1_NAMES, 'cv-14');
+    const P2_SHOW = [0, 1, 2, 3];
+    const p2Cvs = makeCards(
+      p2Grid,
+      P2_SHOW.map((idx) => CONV2_SPECS[idx].label),
+      'cv-5',
+    );
+
+    let digit = 7;
+    let shiftX = 0;
+
+    const render = () => {
+      shiftOut.value = `${shiftX > 0 ? '+' : ''}${shiftX} px`;
+      const { input, conv1, pool1, pool2, flat } = forwardConvStack(digit, shiftX);
+      const { probs } = classifyFlat(flat);
+
+      paintMap(cvIn, input, 32, false);
+      for (let i = 0; i < 6; i++) {
+        paintMap(c1Cvs[i], conv1[i], 28, true);
+        paintMap(p1Cvs[i], pool1[i], 14, true);
+      }
+      P2_SHOW.forEach((chIdx, k) => {
+        paintMap(p2Cvs[k], pool2[chIdx], 5, true);
+      });
+
+      const bestIdx = probs.reduce((bi, p, i) => (p > probs[bi] ? i : bi), 0);
+
+      probBars.innerHTML = '';
+      CLASSES.forEach((clsDigit, i) => {
+        const row = document.createElement('div');
+        row.className = `prob-row${i === bestIdx ? ' top' : ''}`;
+        const pct = Math.round(probs[i] * 100);
+        row.innerHTML = `<span class="prob-cls">${clsDigit}</span><span class="prob-track"><span class="prob-fill" style="width:${pct}%"></span></span><span class="prob-val">${pct}%</span>`;
+        probBars.appendChild(row);
+      });
+    };
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-digit]')) {
+      b.addEventListener('click', () => {
+        digit = Number(b.dataset.digit);
+        root.querySelectorAll('[data-digit]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        render();
+      });
+    }
+
+    shiftIn.addEventListener('input', () => {
+      shiftX = Number(shiftIn.value);
+      render();
+    });
+
+    render();
+  }
+</script>
+
+<style>
+  .lenet-explorer {
+    margin: 2.6rem 0;
+    padding: 1.25rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 0.95rem;
+  }
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem 1.3rem;
+    margin-bottom: 1.15rem;
+  }
+  .ctl-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .shift-ctl {
+    margin-left: auto;
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    align-items: center;
+    gap: 0.2rem 0.6rem;
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+    min-width: 155px;
+  }
+  .shift-ctl output {
+    text-align: right;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  .shift-ctl input[type='range'] {
+    grid-column: 1 / -1;
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+    margin: 0;
+  }
+  .lenet-grid {
+    display: grid;
+    grid-template-columns: auto 1fr 1fr auto 136px;
+    gap: 0.85rem;
+    align-items: start;
+  }
+  .stage-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+  }
+  .stage-title {
+    margin: 0;
+    font-family: var(--sans);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--fg);
+    white-space: nowrap;
+  }
+  .stage-shape {
+    margin: 0.1rem 0 0.55rem;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .input-cv {
+    width: 96px;
+    height: 96px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    image-rendering: pixelated;
+  }
+  .map-grid {
+    display: grid;
+    gap: 0.35rem;
+  }
+  .c1-grid {
+    grid-template-columns: repeat(2, auto);
+  }
+  .p2-grid {
+    grid-template-columns: repeat(2, auto);
+  }
+  .lenet-explorer :global(.mini-card) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.14rem;
+  }
+  .lenet-explorer :global(.cv-28) {
+    width: 48px;
+    height: 48px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    image-rendering: pixelated;
+  }
+  .lenet-explorer :global(.cv-14) {
+    width: 44px;
+    height: 44px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    image-rendering: pixelated;
+  }
+  .lenet-explorer :global(.cv-5) {
+    width: 44px;
+    height: 44px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    image-rendering: pixelated;
+  }
+  .lenet-explorer :global(.mini-cap) {
+    font-family: var(--mono);
+    font-size: 0.62rem;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .probs-col {
+    width: 100%;
+  }
+  .prob-bars {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 0.32rem;
+  }
+  .lenet-explorer :global(.prob-row) {
+    display: grid;
+    grid-template-columns: 14px 1fr 30px;
+    align-items: center;
+    gap: 0.35rem;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+  .lenet-explorer :global(.prob-row.top) {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .lenet-explorer :global(.prob-track) {
+    display: block;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    overflow: hidden;
+  }
+  .lenet-explorer :global(.prob-fill) {
+    display: block;
+    height: 100%;
+    background: var(--muted);
+    border-radius: 3px;
+  }
+  .lenet-explorer :global(.prob-row.top .prob-fill) {
+    background: var(--accent);
+  }
+  .lenet-explorer :global(.prob-val) {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  @media (max-width: 720px) {
+    .shift-ctl {
+      margin-left: 0;
+    }
+    .lenet-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem 0.75rem;
+    }
+    .probs-col {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

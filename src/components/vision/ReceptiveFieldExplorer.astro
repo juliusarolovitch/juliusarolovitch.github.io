@@ -1,0 +1,261 @@
+<figure class="rf-explorer" data-rf-explorer>
+  <div class="figure-heading">
+    <span>Receptive Field Playground</span>
+  </div>
+
+  <div class="rf-controls">
+    <span class="ctl-label">Stack</span>
+    <div class="viz-seg" role="group" aria-label="Layer stack preset">
+      <button type="button" data-stack="vgg3" aria-pressed="true">three 3×3 (s = 1)</button>
+      <button type="button" data-stack="single7" aria-pressed="false">single 7×7 (s = 1)</button>
+      <button type="button" data-stack="strided" aria-pressed="false">strided 3×3 (s = 1, 2, 1)</button>
+    </div>
+  </div>
+
+  <div class="layers-row" data-layers-row></div>
+</figure>
+
+<script>
+  type LayerSpec = { k: number; s: number; p: number; label: string };
+  type StackPreset = {
+    inputSize: number;
+    layers: LayerSpec[];
+  };
+
+  const STACKS: Record<string, StackPreset> = {
+    vgg3: {
+      inputSize: 9,
+      layers: [
+        { k: 3, s: 1, p: 0, label: 'Conv1 (3×3, s=1)' },
+        { k: 3, s: 1, p: 0, label: 'Conv2 (3×3, s=1)' },
+        { k: 3, s: 1, p: 0, label: 'Conv3 (3×3, s=1)' },
+      ],
+    },
+    single7: {
+      inputSize: 9,
+      layers: [{ k: 7, s: 1, p: 0, label: 'Conv1 (7×7, s=1)' }],
+    },
+    strided: {
+      inputSize: 11,
+      layers: [
+        { k: 3, s: 1, p: 0, label: 'Conv1 (3×3, s=1)' },
+        { k: 3, s: 2, p: 0, label: 'Conv2 (3×3, s=2)' },
+        { k: 3, s: 1, p: 0, label: 'Conv3 (3×3, s=1)' },
+      ],
+    },
+  };
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-rf-explorer]')) {
+    const layersRow = root.querySelector<HTMLElement>('[data-layers-row]')!;
+
+    let stackKey = 'vgg3';
+    let selR = 1;
+    let selC = 1;
+
+    const render = () => {
+      const preset = STACKS[stackKey];
+      const sizes: number[] = [preset.inputSize];
+      const rfs: number[] = [1];
+      const jumps: number[] = [1];
+
+      for (const l of preset.layers) {
+        const prevSize = sizes[sizes.length - 1];
+        const prevJump = jumps[jumps.length - 1];
+        const prevRf = rfs[rfs.length - 1];
+        sizes.push(Math.floor((prevSize + 2 * l.p - l.k) / l.s) + 1);
+        rfs.push(prevRf + (l.k - 1) * prevJump);
+        jumps.push(prevJump * l.s);
+      }
+
+      const finalSize = sizes[sizes.length - 1];
+      if (selR >= finalSize) selR = Math.floor(finalSize / 2);
+      if (selC >= finalSize) selC = Math.floor(finalSize / 2);
+
+      // Trace causal bounding box [rMin, rMax] x [cMin, cMax] backward from final layer
+      const bounds: { r0: number; r1: number; c0: number; c1: number }[] = new Array(sizes.length);
+      bounds[sizes.length - 1] = { r0: selR, r1: selR, c0: selC, c1: selC };
+      for (let ell = preset.layers.length - 1; ell >= 0; ell--) {
+        const l = preset.layers[ell];
+        const bNext = bounds[ell + 1];
+        bounds[ell] = {
+          r0: Math.max(0, bNext.r0 * l.s - l.p),
+          r1: Math.min(sizes[ell] - 1, bNext.r1 * l.s - l.p + l.k - 1),
+          c0: Math.max(0, bNext.c0 * l.s - l.p),
+          c1: Math.min(sizes[ell] - 1, bNext.c1 * l.s - l.p + l.k - 1),
+        };
+      }
+
+      layersRow.innerHTML = '';
+      sizes.forEach((sz, idx) => {
+        const col = document.createElement('div');
+        col.className = 'layer-col';
+
+        const title = document.createElement('p');
+        title.className = 'layer-title';
+        title.textContent = idx === 0 ? 'Input X' : preset.layers[idx - 1].label;
+
+        const sub = document.createElement('p');
+        sub.className = 'layer-sub';
+        sub.textContent = idx === 0 ? `${sz}×${sz}` : `${sz}×${sz} · r = ${rfs[idx]}×${rfs[idx]}`;
+
+        const grid = document.createElement('div');
+        grid.className = 'rf-grid';
+        const cellPx = sz >= 11 ? 18 : sz >= 9 ? 21 : 25;
+        grid.style.gridTemplateColumns = `repeat(${sz}, ${cellPx}px)`;
+
+        const b = bounds[idx];
+        const isFinal = idx === sizes.length - 1;
+
+        for (let r = 0; r < sz; r++) {
+          for (let c = 0; c < sz; c++) {
+            const inside = r >= b.r0 && r <= b.r1 && c >= b.c0 && c <= b.c1;
+            const isCenter = r === Math.floor((b.r0 + b.r1) / 2) && c === Math.floor((b.c0 + b.c1) / 2);
+            const el = document.createElement(isFinal ? 'button' : 'div');
+            if (isFinal) (el as HTMLButtonElement).type = 'button';
+            el.className = [
+              'rf-cell',
+              inside ? 'active' : '',
+              inside && isCenter ? 'center' : '',
+              isFinal ? 'clickable' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            el.style.width = `${cellPx}px`;
+            el.style.height = `${cellPx}px`;
+
+            if (isFinal) {
+              el.setAttribute('aria-label', `Select output cell (${r}, ${c})`);
+              el.addEventListener('mouseenter', () => {
+                selR = r;
+                selC = c;
+                render();
+              });
+              el.addEventListener('click', () => {
+                selR = r;
+                selC = c;
+                render();
+              });
+            }
+            grid.appendChild(el);
+          }
+        }
+
+        col.append(title, grid, sub);
+        layersRow.appendChild(col);
+
+        if (idx < sizes.length - 1) {
+          const arrow = document.createElement('span');
+          arrow.className = 'layer-arrow';
+          arrow.setAttribute('aria-hidden', 'true');
+          arrow.textContent = '→';
+          layersRow.appendChild(arrow);
+        }
+      });
+    };
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-stack]')) {
+      b.addEventListener('click', () => {
+        stackKey = b.dataset.stack!;
+        const preset = STACKS[stackKey];
+        let sz = preset.inputSize;
+        for (const l of preset.layers) sz = Math.floor((sz + 2 * l.p - l.k) / l.s) + 1;
+        selR = Math.floor(sz / 2);
+        selC = Math.floor(sz / 2);
+        root.querySelectorAll('[data-stack]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        render();
+      });
+    }
+
+    render();
+  }
+</script>
+
+<style>
+  .rf-explorer {
+    margin: 2.8rem 0;
+    padding: 1.25rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .rf-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.55rem;
+    margin-bottom: 1.25rem;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .layers-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.65rem;
+    padding: 0.4rem 0;
+  }
+  .layers-row :global(.layer-col) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .layers-row :global(.layer-title) {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 0.73rem;
+    color: var(--fg);
+  }
+  .layers-row :global(.layer-sub) {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 0.71rem;
+    color: var(--muted);
+  }
+  .layers-row :global(.layer-arrow) {
+    font-family: var(--mono);
+    color: var(--muted);
+    font-size: 1.1rem;
+  }
+  .layers-row :global(.rf-grid) {
+    display: grid;
+    gap: 2px;
+  }
+  .layers-row :global(.rf-cell) {
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    background: var(--bg);
+    transition: background-color 90ms ease, border-color 90ms ease;
+  }
+  .layers-row :global(.rf-cell.active) {
+    background: rgba(121, 100, 173, 0.25);
+    border-color: var(--accent);
+  }
+  .layers-row :global(.rf-cell.center) {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .layers-row :global(.rf-cell.clickable) {
+    cursor: pointer;
+  }
+  .layers-row :global(.rf-cell.clickable:hover) {
+    border-color: var(--fg);
+  }
+</style>

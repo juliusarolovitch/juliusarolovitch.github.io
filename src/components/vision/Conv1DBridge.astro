@@ -1,0 +1,523 @@
+<figure class="conv1d-bridge" data-conv1d-bridge>
+  <div class="figure-heading">
+    <span>1D Sliding Filter: Convolution (*) vs. Cross-Correlation (⋆)</span>
+    <span class="mode-pill" data-mode-pill>(x * k)[n] = ∑ x[n − m] k[m]</span>
+  </div>
+
+  <div class="controls-grid">
+    <div class="ctl-group">
+      <span class="ctl-label">Signal x</span>
+      <div class="viz-seg" role="group" aria-label="1D input signal">
+        <button type="button" data-sig="impulse" aria-pressed="true">impulse δ</button>
+        <button type="button" data-sig="bar" aria-pressed="false">1D bright bar</button>
+        <button type="button" data-sig="noisy" aria-pressed="false">noisy step</button>
+      </div>
+    </div>
+
+    <div class="ctl-group">
+      <span class="ctl-label">Kernel k</span>
+      <div class="viz-seg" role="group" aria-label="1D kernel">
+        <button type="button" data-kern="asym" aria-pressed="true">ramp [1, 2, 4]</button>
+        <button type="button" data-kern="edge" aria-pressed="false">diff [−1, 0, +1]</button>
+        <button type="button" data-kern="smooth" aria-pressed="false">smooth [¼, ½, ¼]</button>
+      </div>
+    </div>
+
+    <div class="ctl-group">
+      <span class="ctl-label">Operation</span>
+      <div class="viz-seg" role="group" aria-label="Convolution or cross-correlation">
+        <button type="button" data-op="conv" aria-pressed="true">convolution (*)</button>
+        <button type="button" data-op="xcorr" aria-pressed="false">cross-corr (⋆)</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="scrub-row">
+    <button type="button" class="play-btn" data-play>Play</button>
+    <label class="pos-slider">
+      <span>m = <output data-m-out>5</output></span>
+      <input type="range" min="0" max="12" step="1" value="5" data-m />
+    </label>
+  </div>
+
+  <canvas data-canvas role="img" aria-label="Interactive 1D sliding filter showing input sequence, aligned kernel taps, and output sequence"></canvas>
+
+  <p class="viz-status" data-status></p>
+</figure>
+
+<script>
+  import { fitCanvas, redrawOn, setStatus, theme } from '../../lib/viz';
+
+  const N = 13;
+
+  const SIGNALS: Record<string, number[]> = {
+    impulse: [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+    bar: [0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
+    noisy: [-0.1, 0.12, -0.08, 0.05, 0.92, 1.14, 0.88, 1.08, 0.95, 1.1, 0.91, 1.04, 0.98],
+  };
+
+  const KERNELS: Record<
+    string,
+    { taps: [number, number, number]; fmt: (v: number) => string; tex: (v: number) => string }
+  > = {
+    asym: {
+      taps: [1, 2, 4],
+      fmt: (v) => v.toFixed(0),
+      tex: (v) => v.toFixed(0),
+    },
+    edge: {
+      taps: [-1, 0, 1],
+      fmt: (v) => (v > 0 ? `+${v.toFixed(0)}` : v < 0 ? `−${Math.abs(v).toFixed(0)}` : '0'),
+      tex: (v) => (v > 0 ? `+${v.toFixed(0)}` : v.toFixed(0)),
+    },
+    smooth: {
+      taps: [0.25, 0.5, 0.25],
+      fmt: (v) => (Math.abs(v - 0.5) < 1e-3 ? '½' : '¼'),
+      tex: (v) => (Math.abs(v - 0.5) < 1e-3 ? '\\tfrac{1}{2}' : '\\tfrac{1}{4}'),
+    },
+  };
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-conv1d-bridge]')) {
+    const canvas = root.querySelector<HTMLCanvasElement>('[data-canvas]')!;
+    const mSlider = root.querySelector<HTMLInputElement>('[data-m]')!;
+    const mOut = root.querySelector<HTMLOutputElement>('[data-m-out]')!;
+    const playBtn = root.querySelector<HTMLButtonElement>('[data-play]')!;
+    const pill = root.querySelector<HTMLElement>('[data-mode-pill]')!;
+    const status = root.querySelector<HTMLElement>('[data-status]')!;
+
+    let sigKey = 'impulse';
+    let kernKey = 'asym';
+    let op: 'conv' | 'xcorr' = 'conv';
+    let timer: number | null = null;
+
+    const stopPlay = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+      playBtn.textContent = 'Play';
+    };
+
+    const draw = () => {
+      const mIdx = Number(mSlider.value);
+      mOut.value = String(mIdx);
+
+      // As m progresses 0 -> 12, convolution slides right-to-left (-m) while cross-correlation slides left-to-right (+m)
+      const nIdx = op === 'conv' ? N - 1 - mIdx : mIdx;
+
+      const x = SIGNALS[sigKey];
+      const rawK = KERNELS[kernKey].taps; // [k[0], k[1], k[2]]
+      const fmtTap = KERNELS[kernKey].fmt;
+      const texTap = KERNELS[kernKey].tex;
+
+      const offsets: [number, number, number] = op === 'conv' ? [-2, -1, 0] : [0, 1, 2];
+      const aligned: [number, number, number] =
+        op === 'conv' ? [rawK[2], rawK[1], rawK[0]] : [rawK[0], rawK[1], rawK[2]];
+
+      pill.textContent =
+        op === 'conv' ? '(x * k)[n] = ∑ x[n − m] k[m]' : '(x ⋆ k)[n] = ∑ x[n + m] k[m]';
+
+      const getX = (idx: number) => (idx >= 0 && idx < N ? x[idx] : 0);
+
+      const y: number[] = [];
+      let yAbsMax = 1.2;
+      for (let i = 0; i < N; i++) {
+        const val =
+          getX(i + offsets[0]) * aligned[0] +
+          getX(i + offsets[1]) * aligned[1] +
+          getX(i + offsets[2]) * aligned[2];
+        y.push(val);
+        yAbsMax = Math.max(yAbsMax, Math.abs(val) * 1.15);
+      }
+
+      const t = theme();
+      const H = 304;
+      const { ctx, width } = fitCanvas(canvas, H);
+
+      const padL = 58;
+      const padR = 18;
+      const totalCols = N + 4; // -2 .. N+1 so the 3-tap window never clips at boundaries
+      const plotW = Math.max(140, width - padL - padR);
+      const colX = (i: number) => padL + ((i + 2 + 0.5) / totalCols) * plotW;
+      const stepW = plotW / totalCols;
+
+      // Lane vertical geometry
+      const xTop = 18;
+      const xBot = 104;
+      const xZero = xBot - 18;
+      const xScale = (xBot - xTop - 24) / 1.25;
+      const xValToPy = (v: number) => xZero - v * xScale;
+
+      const kMidY = 148;
+
+      const yTop = 196;
+      const yBot = 282;
+      const hasNeg = y.some((v) => v < -0.01);
+      const yZero = hasNeg ? (yTop + yBot) / 2 + 4 : yBot - 18;
+      const yAvail = hasNeg ? (yBot - yTop) / 2 - 10 : yBot - yTop - 24;
+      const yValToPy = (v: number) => yZero - (v / yAbsMax) * yAvail;
+
+      // Highlight sliding 3-sample window column band across Lane 1 & Lane 2
+      const leftIdx = nIdx + offsets[0];
+      const bandLeft = colX(leftIdx) - stepW * 0.46;
+      const bandWidth = stepW * 2.92;
+      ctx.fillStyle = t.accent;
+      ctx.globalAlpha = 0.08;
+      ctx.beginPath();
+      ctx.roundRect(bandLeft, xTop - 4, bandWidth, kMidY + 22 - (xTop - 4), 8);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // Vertical alignment guides from active window down to output y[n]
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = t.line;
+      ctx.lineWidth = 1;
+      for (const offset of offsets) {
+        const cx = colX(nIdx + offset);
+        ctx.beginPath();
+        ctx.moveTo(cx, xZero);
+        ctx.lineTo(cx, kMidY - 15);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = t.accent;
+      ctx.globalAlpha = 0.45;
+      for (const offset of offsets) {
+        ctx.beginPath();
+        ctx.moveTo(colX(nIdx + offset), kMidY + 17);
+        ctx.lineTo(colX(nIdx), yValToPy(y[nIdx]));
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // --- LANE 1: Input x[n] ---
+      ctx.font = `11px ${t.mono}`;
+      ctx.fillStyle = t.muted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('x[n]', 8, xTop);
+
+      ctx.strokeStyle = t.line;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(colX(-2) - stepW * 0.4, Math.round(xZero) + 0.5);
+      ctx.lineTo(colX(N + 1) + stepW * 0.4, Math.round(xZero) + 0.5);
+      ctx.stroke();
+
+      for (let i = 0; i < N; i++) {
+        const cx = colX(i);
+        const val = x[i];
+        const py = xValToPy(val);
+        const inWin = i >= nIdx + offsets[0] && i <= nIdx + offsets[2];
+
+        ctx.strokeStyle = inWin ? t.accent : t.muted;
+        ctx.lineWidth = inWin ? 2.2 : 1.4;
+        ctx.globalAlpha = inWin ? 1 : 0.55;
+        ctx.beginPath();
+        ctx.moveTo(cx, xZero);
+        ctx.lineTo(cx, py);
+        ctx.stroke();
+
+        ctx.fillStyle = inWin ? t.accent : t.muted;
+        ctx.beginPath();
+        ctx.arc(cx, py, inWin ? 4.5 : 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+
+        if (inWin) {
+          ctx.font = `10px ${t.mono}`;
+          ctx.fillStyle = t.fg;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = val >= 0 ? 'bottom' : 'top';
+          ctx.fillText(
+            Number.isInteger(val) ? String(val) : val.toFixed(2),
+            cx,
+            py + (val >= 0 ? -6 : 6),
+          );
+        }
+      }
+
+      // Show ghost padded 0 if window hangs off left or right edge
+      for (const offset of offsets) {
+        const idx = nIdx + offset;
+        if (idx < 0 || idx >= N) {
+          const cx = colX(idx);
+          ctx.font = `9.5px ${t.mono}`;
+          ctx.fillStyle = t.muted;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText('0', cx, xZero - 4);
+        }
+      }
+
+      // --- LANE 2: Sliding 3-tap template ---
+      ctx.font = `10.5px ${t.mono}`;
+      ctx.fillStyle = t.muted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(op === 'conv' ? 'k flip' : 'k raw', 8, kMidY);
+
+      const boxW = Math.min(42, stepW * 0.88);
+      const boxH = 28;
+      for (let j = 0; j < 3; j++) {
+        const cx = colX(nIdx + offsets[j]);
+        const wVal = aligned[j];
+        const isAnchor = offsets[j] === 0;
+        ctx.fillStyle = t.surface;
+        ctx.strokeStyle = wVal > 0 ? t.accent : wVal < 0 ? '#e05a47' : t.line;
+        ctx.lineWidth = isAnchor ? 2.2 : 1.5;
+        ctx.beginPath();
+        ctx.roundRect(cx - boxW / 2, kMidY - boxH / 2, boxW, boxH, 5);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.font = `600 11.5px ${t.mono}`;
+        ctx.fillStyle = wVal < 0 ? '#e05a47' : t.fg;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(fmtTap(wVal), cx, kMidY);
+      }
+
+      // --- LANE 3: Output y[n] ---
+      ctx.font = `11px ${t.mono}`;
+      ctx.fillStyle = t.muted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('y[n]', 8, yTop);
+
+      ctx.strokeStyle = t.line;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(colX(0) - stepW * 0.45, Math.round(yZero) + 0.5);
+      ctx.lineTo(colX(N - 1) + stepW * 0.45, Math.round(yZero) + 0.5);
+      ctx.stroke();
+
+      // Faint connecting polyline across y[n]
+      ctx.strokeStyle = t.accent;
+      ctx.globalAlpha = 0.3;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) {
+        const cx = colX(i);
+        const py = yValToPy(y[i]);
+        i === 0 ? ctx.moveTo(cx, py) : ctx.lineTo(cx, py);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      for (let i = 0; i < N; i++) {
+        const cx = colX(i);
+        const val = y[i];
+        const py = yValToPy(val);
+        const isCurrent = i === nIdx;
+        const visited = op === 'conv' ? i >= nIdx : i <= nIdx;
+
+        ctx.strokeStyle = isCurrent ? t.accent : val < -0.01 ? '#e05a47' : t.muted;
+        ctx.lineWidth = isCurrent ? 2.6 : 1.4;
+        ctx.globalAlpha = isCurrent ? 1 : visited ? 0.82 : 0.35;
+        ctx.beginPath();
+        ctx.moveTo(cx, yZero);
+        ctx.lineTo(cx, py);
+        ctx.stroke();
+
+        ctx.fillStyle = isCurrent ? t.accent : val < -0.01 ? '#e05a47' : t.muted;
+        ctx.beginPath();
+        ctx.arc(cx, py, isCurrent ? 5.5 : 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+
+        if (isCurrent) {
+          ctx.font = `600 11px ${t.mono}`;
+          ctx.fillStyle = t.accent;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = val >= 0 ? 'bottom' : 'top';
+          ctx.fillText(
+            Math.abs(val - Math.round(val)) < 1e-2 ? String(Math.round(val)) : val.toFixed(2),
+            cx,
+            py + (val >= 0 ? -7 : 7),
+          );
+        }
+
+        ctx.font = `10px ${t.mono}`;
+        ctx.fillStyle = isCurrent ? t.fg : t.muted;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(String(i), cx, yBot + 4);
+      }
+
+      const fmtNum = (v: number) =>
+        Math.abs(v - Math.round(v)) < 1e-2 ? String(Math.round(v)) : v.toFixed(2);
+      const sym = op === 'conv' ? '*' : '\\star';
+      const stepSign = op === 'conv' ? -1 : 1;
+      const xTerms = [0, 1, 2].map(
+        (j) => `(${fmtNum(getX(nIdx + stepSign * j))})(${texTap(rawK[j])})`,
+      );
+      setStatus(
+        status,
+        `$m = ${mIdx}:\\quad (x ${sym} k)[${nIdx}] = ${xTerms.join(' + ')} = \\mathbf{${fmtNum(y[nIdx])}}$`,
+      );
+    };
+
+    const pickFromCanvas = (clientX: number) => {
+      const rect = canvas.getBoundingClientRect();
+      const padL = 58;
+      const padR = 18;
+      const totalCols = N + 4;
+      const plotW = Math.max(140, rect.width - padL - padR);
+      const col = Math.floor(((clientX - rect.left - padL) / plotW) * totalCols) - 2;
+      const clampedN = Math.max(0, Math.min(N - 1, col));
+      const newM = op === 'conv' ? N - 1 - clampedN : clampedN;
+      if (Number(mSlider.value) !== newM) {
+        mSlider.value = String(newM);
+        draw();
+      }
+    };
+
+    let dragging = false;
+    canvas.addEventListener('pointerdown', (e) => {
+      stopPlay();
+      dragging = true;
+      canvas.setPointerCapture(e.pointerId);
+      pickFromCanvas(e.clientX);
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (dragging) pickFromCanvas(e.clientX);
+    });
+    canvas.addEventListener('pointerup', () => {
+      dragging = false;
+    });
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-sig]')) {
+      b.addEventListener('click', () => {
+        sigKey = b.dataset.sig!;
+        root.querySelectorAll('[data-sig]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        draw();
+      });
+    }
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-kern]')) {
+      b.addEventListener('click', () => {
+        kernKey = b.dataset.kern!;
+        root.querySelectorAll('[data-kern]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        draw();
+      });
+    }
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-op]')) {
+      b.addEventListener('click', () => {
+        stopPlay();
+        op = b.dataset.op as 'conv' | 'xcorr';
+        root.querySelectorAll('[data-op]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        draw();
+      });
+    }
+
+    mSlider.addEventListener('input', () => {
+      stopPlay();
+      draw();
+    });
+
+    playBtn.addEventListener('click', () => {
+      if (timer !== null) {
+        stopPlay();
+        return;
+      }
+      playBtn.textContent = 'Pause';
+      timer = window.setInterval(() => {
+        const cur = Number(mSlider.value);
+        mSlider.value = String((cur + 1) % N);
+        draw();
+      }, 480);
+    });
+
+    redrawOn(canvas, draw);
+  }
+</script>
+
+<style>
+  .conv1d-bridge {
+    margin: 2.6rem 0;
+    padding: 1.25rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .mode-pill {
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    font-weight: 400;
+    color: var(--accent);
+  }
+  .controls-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem 1.15rem;
+    margin-bottom: 0.9rem;
+  }
+  .ctl-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .scrub-row {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    margin-bottom: 0.6rem;
+  }
+  .play-btn {
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.82rem;
+    padding: 0.28rem 0.85rem;
+    min-width: 4.5rem;
+  }
+  .play-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .pos-slider {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+  .pos-slider output {
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  .pos-slider input[type='range'] {
+    flex: 1;
+    accent-color: var(--accent);
+    cursor: pointer;
+    margin: 0;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    cursor: ew-resize;
+  }
+</style>

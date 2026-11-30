@@ -1,0 +1,516 @@
+<figure class="conv-stepper" data-sliding-conv>
+  <div class="figure-heading">
+    <span>2D Cross-Correlation Playground</span>
+    <span class="shape-pill" data-shape-pill>5×5 ⋆ 3×3 → 3×3</span>
+  </div>
+
+  <div class="controls-bar">
+    <div class="control-group">
+      <span class="ctl-label">Kernel</span>
+      <div class="viz-seg" role="group" aria-label="Kernel preset">
+        <button type="button" data-k="sobelX" aria-pressed="true">sobel x</button>
+        <button type="button" data-k="sobelY" aria-pressed="false">sobel y</button>
+        <button type="button" data-k="box" aria-pressed="false">box sum</button>
+        <button type="button" data-k="sharpen" aria-pressed="false">sharpen</button>
+      </div>
+    </div>
+    <div class="control-group">
+      <span class="ctl-label">Padding</span>
+      <div class="viz-seg" role="group" aria-label="Zero padding">
+        <button type="button" data-p="0" aria-pressed="true">p = 0</button>
+        <button type="button" data-p="1" aria-pressed="false">p = 1</button>
+      </div>
+    </div>
+    <div class="control-group">
+      <span class="ctl-label">Stride</span>
+      <div class="viz-seg" role="group" aria-label="Stride">
+        <button type="button" data-s="1" aria-pressed="true">s = 1</button>
+        <button type="button" data-s="2" aria-pressed="false">s = 2</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="panels" data-panels>
+    <div class="grid-card">
+      <p class="card-title">Input <span data-in-dim>(5×5)</span></p>
+      <div class="matrix" data-input-grid></div>
+    </div>
+
+    <div class="op-sym" aria-hidden="true">⋆</div>
+
+    <div class="grid-card">
+      <p class="card-title">Kernel <span>(3×3)</span></p>
+      <div class="matrix cols-3" data-kernel-grid></div>
+    </div>
+
+    <div class="op-sym" aria-hidden="true">=</div>
+
+    <div class="grid-card">
+      <p class="card-title">Patch ⊙ K</p>
+      <div class="matrix cols-3" data-prod-grid></div>
+    </div>
+
+    <div class="op-sym" aria-hidden="true">→</div>
+
+    <div class="grid-card">
+      <p class="card-title">Output Y <span data-out-dim>(3×3)</span></p>
+      <div class="matrix" data-output-grid></div>
+    </div>
+  </div>
+
+  <div class="readout">
+    <p class="calc-line" data-calc-line></p>
+    <div class="nav-row">
+      <button type="button" class="step-btn" data-prev>← Prev cell</button>
+      <button type="button" class="step-btn" data-play>Play scan</button>
+      <button type="button" class="step-btn" data-next>Next cell →</button>
+    </div>
+  </div>
+</figure>
+
+<script>
+  const CORE: number[][] = [
+    [0, 0, 10, 10, 10],
+    [0, 0, 10, 10, 10],
+    [0, 0, 10, 10, 10],
+    [0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0],
+  ];
+
+  const KERNELS: Record<string, { name: string; k: number[][] }> = {
+    sobelX: {
+      name: 'Sobel X (vertical edge)',
+      k: [
+        [-1, 0, 1],
+        [-2, 0, 2],
+        [-1, 0, 1],
+      ],
+    },
+    sobelY: {
+      name: 'Sobel Y (horizontal edge)',
+      k: [
+        [-1, -2, -1],
+        [0, 0, 0],
+        [1, 2, 1],
+      ],
+    },
+    box: {
+      name: '3×3 Box Sum (smoothing ×9)',
+      k: [
+        [1, 1, 1],
+        [1, 1, 1],
+        [1, 1, 1],
+      ],
+    },
+    sharpen: {
+      name: 'Sharpen (impulse − Laplacian)',
+      k: [
+        [0, -1, 0],
+        [-1, 5, -1],
+        [0, -1, 0],
+      ],
+    },
+  };
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-sliding-conv]')) {
+    const inGrid = root.querySelector<HTMLElement>('[data-input-grid]')!;
+    const kGrid = root.querySelector<HTMLElement>('[data-kernel-grid]')!;
+    const pGrid = root.querySelector<HTMLElement>('[data-prod-grid]')!;
+    const outGrid = root.querySelector<HTMLElement>('[data-output-grid]')!;
+    const calcLine = root.querySelector<HTMLElement>('[data-calc-line]')!;
+    const shapePill = root.querySelector<HTMLElement>('[data-shape-pill]')!;
+    const inDim = root.querySelector<HTMLElement>('[data-in-dim]')!;
+    const outDim = root.querySelector<HTMLElement>('[data-out-dim]')!;
+    const playBtn = root.querySelector<HTMLButtonElement>('[data-play]')!;
+
+    let kName = 'sobelX';
+    let pad = 0;
+    let stride = 1;
+    let outIdx = 0;
+    let timer: number | null = null;
+
+    const stopPlay = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+        playBtn.textContent = 'Play scan';
+      }
+    };
+
+    const buildPadded = (p: number) => {
+      const H = CORE.length + 2 * p;
+      const grid: { val: number; isPad: boolean }[][] = [];
+      for (let r = 0; r < H; r++) {
+        const row: { val: number; isPad: boolean }[] = [];
+        for (let c = 0; c < H; c++) {
+          const cr = r - p;
+          const cc = c - p;
+          const inside = cr >= 0 && cr < CORE.length && cc >= 0 && cc < CORE.length;
+          row.push({ val: inside ? CORE[cr][cc] : 0, isPad: !inside });
+        }
+        grid.push(row);
+      }
+      return grid;
+    };
+
+    const render = () => {
+      const padded = buildPadded(pad);
+      const Hpad = padded.length;
+      const K = KERNELS[kName].k;
+      const Hout = Math.floor((CORE.length + 2 * pad - 3) / stride) + 1;
+      const totalOut = Hout * Hout;
+      if (outIdx >= totalOut) outIdx = 0;
+
+      const oi = Math.floor(outIdx / Hout);
+      const oj = outIdx % Hout;
+      const r0 = oi * stride;
+      const c0 = oj * stride;
+
+      shapePill.textContent = `⌊(5 + 2·${pad} − 3)/${stride}⌋ + 1 = ${Hout}  →  Output ${Hout}×${Hout}`;
+      inDim.textContent = pad > 0 ? `(${Hpad}×${Hpad} padded)` : `(5×5)`;
+      outDim.textContent = `(${Hout}×${Hout})`;
+
+      // Compute full output matrix
+      const Y: number[][] = [];
+      let maxAbs = 1;
+      for (let i = 0; i < Hout; i++) {
+        const row: number[] = [];
+        for (let j = 0; j < Hout; j++) {
+          let sum = 0;
+          for (let u = 0; u < 3; u++) {
+            for (let v = 0; v < 3; v++) {
+              sum += padded[i * stride + u][j * stride + v].val * K[u][v];
+            }
+          }
+          maxAbs = Math.max(maxAbs, Math.abs(sum));
+          row.push(sum);
+        }
+        Y.push(row);
+      }
+
+      // Render Input Grid
+      inGrid.style.gridTemplateColumns = `repeat(${Hpad}, 1fr)`;
+      inGrid.innerHTML = '';
+      for (let r = 0; r < Hpad; r++) {
+        for (let c = 0; c < Hpad; c++) {
+          const cell = document.createElement('div');
+          const inWindow = r >= r0 && r < r0 + 3 && c >= c0 && c < c0 + 3;
+          const isCenter = r === r0 + 1 && c === c0 + 1;
+          cell.className = [
+            'cell',
+            padded[r][c].isPad ? 'pad' : '',
+            padded[r][c].val > 0 ? 'bright' : '',
+            inWindow ? 'win' : '',
+            isCenter ? 'win-center' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          cell.textContent = String(padded[r][c].val);
+          inGrid.appendChild(cell);
+        }
+      }
+
+      // Render Kernel Grid & Elementwise Product Grid
+      kGrid.innerHTML = '';
+      pGrid.innerHTML = '';
+      const nonZeroTerms: string[] = [];
+      let activeSum = 0;
+
+      for (let u = 0; u < 3; u++) {
+        for (let v = 0; v < 3; v++) {
+          const kval = K[u][v];
+          const xval = padded[r0 + u][c0 + v].val;
+          const prod = xval * kval;
+          activeSum += prod;
+
+          const kc = document.createElement('div');
+          kc.className = `cell ${kval > 0 ? 'pos' : kval < 0 ? 'neg' : 'zero'}`;
+          kc.textContent = kval > 0 ? `+${kval}` : String(kval);
+          kGrid.appendChild(kc);
+
+          const pc = document.createElement('div');
+          pc.className = `cell ${prod > 0 ? 'pos-strong' : prod < 0 ? 'neg-strong' : 'zero'}`;
+          pc.textContent = prod > 0 ? `+${prod}` : String(prod);
+          pGrid.appendChild(pc);
+
+          if (prod !== 0) {
+            nonZeroTerms.push(`${xval}×(${kval > 0 ? '+' + kval : kval})`);
+          }
+        }
+      }
+
+      // Render Output Grid (clickable!)
+      outGrid.style.gridTemplateColumns = `repeat(${Hout}, 1fr)`;
+      outGrid.innerHTML = '';
+      for (let i = 0; i < Hout; i++) {
+        for (let j = 0; j < Hout; j++) {
+          const val = Y[i][j];
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          const selected = i === oi && j === oj;
+          btn.className = `cell out-cell ${selected ? 'selected' : ''} ${val > 0 ? 'pos' : val < 0 ? 'neg' : ''}`;
+          const strength = Math.min(1, Math.abs(val) / maxAbs);
+          if (val > 0) {
+            btn.style.setProperty('--cell-tint', `rgba(121, 100, 173, ${(0.12 + 0.36 * strength).toFixed(2)})`);
+          } else if (val < 0) {
+            btn.style.setProperty('--cell-tint', `rgba(214, 104, 83, ${(0.12 + 0.36 * strength).toFixed(2)})`);
+          }
+          btn.textContent = String(val);
+          btn.setAttribute('aria-label', `Output row ${i}, col ${j}, value ${val}`);
+          btn.addEventListener('click', () => {
+            stopPlay();
+            outIdx = i * Hout + j;
+            render();
+          });
+          outGrid.appendChild(btn);
+        }
+      }
+
+      const termsText = nonZeroTerms.length > 0 ? nonZeroTerms.join(' + ') : 'all 9 products are 0';
+      calcLine.textContent = `Y[${oi}, ${oj}]:  ${termsText}  =  ${activeSum}`;
+    };
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-k]')) {
+      b.addEventListener('click', () => {
+        kName = b.dataset.k!;
+        root.querySelectorAll('[data-k]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        render();
+      });
+    }
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-p]')) {
+      b.addEventListener('click', () => {
+        stopPlay();
+        pad = Number(b.dataset.p);
+        outIdx = 0;
+        root.querySelectorAll('[data-p]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        render();
+      });
+    }
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-s]')) {
+      b.addEventListener('click', () => {
+        stopPlay();
+        stride = Number(b.dataset.s);
+        outIdx = 0;
+        root.querySelectorAll('[data-s]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        render();
+      });
+    }
+
+    root.querySelector<HTMLButtonElement>('[data-prev]')!.addEventListener('click', () => {
+      stopPlay();
+      const Hout = Math.floor((CORE.length + 2 * pad - 3) / stride) + 1;
+      const total = Hout * Hout;
+      outIdx = (outIdx - 1 + total) % total;
+      render();
+    });
+
+    root.querySelector<HTMLButtonElement>('[data-next]')!.addEventListener('click', () => {
+      stopPlay();
+      const Hout = Math.floor((CORE.length + 2 * pad - 3) / stride) + 1;
+      const total = Hout * Hout;
+      outIdx = (outIdx + 1) % total;
+      render();
+    });
+
+    playBtn.addEventListener('click', () => {
+      if (timer !== null) {
+        stopPlay();
+        return;
+      }
+      playBtn.textContent = 'Pause';
+      timer = window.setInterval(() => {
+        const Hout = Math.floor((CORE.length + 2 * pad - 3) / stride) + 1;
+        outIdx = (outIdx + 1) % (Hout * Hout);
+        render();
+      }, 650);
+    });
+
+    render();
+  }
+</script>
+
+<style>
+  .conv-stepper {
+    margin: 2.8rem 0;
+    padding: 1.25rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .shape-pill {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    font-weight: 400;
+    color: var(--accent);
+  }
+  .controls-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.25rem;
+    margin-bottom: 1.25rem;
+  }
+  .control-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .panels {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.65rem;
+    margin: 0.5rem 0 1.1rem;
+  }
+  .grid-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .card-title {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .op-sym {
+    font-family: var(--mono);
+    font-size: 1.2rem;
+    color: var(--muted);
+    padding-top: 1.2rem;
+  }
+  .matrix {
+    display: grid;
+    gap: 3px;
+  }
+  .matrix.cols-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .matrix :global(.cell) {
+    width: 31px;
+    height: 31px;
+    display: grid;
+    place-items: center;
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 70%, var(--surface));
+    color: var(--fg);
+    padding: 0;
+    font-variant-numeric: tabular-nums;
+  }
+  .matrix :global(.cell.pad) {
+    border-style: dashed;
+    color: var(--muted);
+    opacity: 0.7;
+  }
+  .matrix :global(.cell.bright) {
+    background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+    font-weight: 600;
+  }
+  .matrix :global(.cell.win) {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+    z-index: 1;
+  }
+  .matrix :global(.cell.win-center) {
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+  }
+  .matrix :global(.cell.pos),
+  .matrix :global(.cell.pos-strong) {
+    background: rgba(121, 100, 173, 0.16);
+  }
+  .matrix :global(.cell.pos-strong) {
+    background: rgba(121, 100, 173, 0.28);
+    font-weight: 600;
+  }
+  .matrix :global(.cell.neg),
+  .matrix :global(.cell.neg-strong) {
+    background: rgba(214, 104, 83, 0.16);
+  }
+  .matrix :global(.cell.neg-strong) {
+    background: rgba(214, 104, 83, 0.28);
+    font-weight: 600;
+  }
+  .matrix :global(.cell.zero) {
+    color: var(--muted);
+  }
+  .matrix :global(.out-cell) {
+    cursor: pointer;
+    background: var(--cell-tint, color-mix(in srgb, var(--bg) 70%, var(--surface)));
+    transition: transform 100ms ease;
+  }
+  .matrix :global(.out-cell:hover) {
+    border-color: var(--accent);
+  }
+  .matrix :global(.out-cell.selected) {
+    outline: 2.5px solid var(--accent);
+    outline-offset: -1px;
+    font-weight: 700;
+    z-index: 2;
+  }
+  .readout {
+    border-top: 1px solid var(--line);
+    padding-top: 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+  .calc-line {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    color: var(--fg);
+    text-align: center;
+    min-height: 1.4rem;
+  }
+  .nav-row {
+    display: flex;
+    justify-content: center;
+    gap: 0.6rem;
+  }
+  .step-btn {
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.82rem;
+    padding: 0.32rem 0.85rem;
+  }
+  .step-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  @media (max-width: 680px) {
+    .matrix :global(.cell) {
+      width: 27px;
+      height: 27px;
+      font-size: 0.68rem;
+    }
+    .op-sym {
+      padding-top: 0.6rem;
+      font-size: 1rem;
+    }
+  }
+</style>
