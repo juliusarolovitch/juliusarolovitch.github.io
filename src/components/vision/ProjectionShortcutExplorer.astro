@@ -1,0 +1,438 @@
+<figure class="proj-explorer" data-proj-explorer>
+  <div class="figure-heading">
+    <span>Projection Shortcut Playground</span>
+    <span class="shape-pill" data-shape-pill></span>
+  </div>
+
+  <div class="controls-row">
+    <span class="ctl-label">Block type</span>
+    <div class="viz-seg" role="group" aria-label="Stride and channel transition mode">
+      <button type="button" data-stride="1" aria-pressed="false">Within stage (s = 1, 64 → 64 ch)</button>
+      <button type="button" data-stride="2" aria-pressed="true">Stage transition (s = 2, 64 → 128 ch)</button>
+    </div>
+  </div>
+
+  <div class="proj-legend" aria-hidden="true">
+    <span class="leg-item"><i class="dot-branch"></i><span data-leg-br></span></span>
+    <span class="leg-item"><i class="dot-skip"></i><span data-leg-sk></span></span>
+  </div>
+
+  <div class="flow-layout">
+    <div class="col-card">
+      <p class="col-title" data-title-in></p>
+      <p class="col-sub" data-sub-in></p>
+      <div class="sp-grid" data-grid-in></div>
+    </div>
+
+    <div class="mid-branches">
+      <div class="branch-box top-box">
+        <div class="box-head">
+          <span class="box-name" data-br-title></span>
+          <span class="box-weights" data-br-weights></span>
+        </div>
+        <p class="box-spec" data-br-spec></p>
+        <div class="ch-meter">
+          <span class="ch-bar in-bar">64 ch</span>
+          <span class="ch-arr">→</span>
+          <span class="ch-bar out-bar" data-br-ch-out>128 ch</span>
+        </div>
+      </div>
+
+      <div class="branch-box bot-box" data-sc-box>
+        <div class="box-head">
+          <span class="box-name" data-sc-title></span>
+          <span class="box-weights" data-sc-weights></span>
+        </div>
+        <p class="box-spec" data-sc-spec></p>
+        <div class="ch-meter">
+          <span class="ch-bar in-bar">64 ch</span>
+          <span class="ch-arr">→</span>
+          <span class="ch-bar skip-bar" data-sc-ch-out>128 ch</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="plus-col" aria-hidden="true">+</div>
+
+    <div class="col-card">
+      <p class="col-title" data-title-out></p>
+      <p class="col-sub" data-sub-out></p>
+      <div class="sp-grid" data-grid-out></div>
+    </div>
+  </div>
+
+  <p class="viz-status" data-status></p>
+</figure>
+
+<script>
+  import { setStatus } from '../../lib/viz';
+
+  const IN_SZ = 8;
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-proj-explorer]')) {
+    const gridIn = root.querySelector<HTMLElement>('[data-grid-in]')!;
+    const gridOut = root.querySelector<HTMLElement>('[data-grid-out]')!;
+    const shapePill = root.querySelector<HTMLElement>('[data-shape-pill]')!;
+    const titleIn = root.querySelector<HTMLElement>('[data-title-in]')!;
+    const subIn = root.querySelector<HTMLElement>('[data-sub-in]')!;
+    const titleOut = root.querySelector<HTMLElement>('[data-title-out]')!;
+    const subOut = root.querySelector<HTMLElement>('[data-sub-out]')!;
+
+    const brTitle = root.querySelector<HTMLElement>('[data-br-title]')!;
+    const brWeights = root.querySelector<HTMLElement>('[data-br-weights]')!;
+    const brSpec = root.querySelector<HTMLElement>('[data-br-spec]')!;
+    const brChOut = root.querySelector<HTMLElement>('[data-br-ch-out]')!;
+
+    const scTitle = root.querySelector<HTMLElement>('[data-sc-title]')!;
+    const scWeights = root.querySelector<HTMLElement>('[data-sc-weights]')!;
+    const scSpec = root.querySelector<HTMLElement>('[data-sc-spec]')!;
+    const scChOut = root.querySelector<HTMLElement>('[data-sc-ch-out]')!;
+    const status = root.querySelector<HTMLElement>('[data-status]')!;
+
+    setStatus(titleIn, 'Input $x_\\ell$');
+    setStatus(titleOut, 'Sum $x_{\\ell+1}$');
+    setStatus(brTitle, 'Residual branch $\\mathcal{F}(x_\\ell)$');
+    setStatus(scTitle, 'Shortcut $s(x_\\ell)$');
+    setStatus(root.querySelector<HTMLElement>('[data-leg-br]')!, '$3{\\times}3$ branch window on $x_\\ell$');
+    setStatus(root.querySelector<HTMLElement>('[data-leg-sk]')!, 'shortcut pixel sampled on $x_\\ell$');
+
+    let stride = 2;
+    let selR = 1;
+    let selC = 1;
+
+    const render = () => {
+      const outSz = IN_SZ / stride; // 8 when s=1, 4 when s=2
+      const cOut = stride === 1 ? 64 : 128;
+      if (selR >= outSz) selR = Math.floor(outSz / 2);
+      if (selC >= outSz) selC = Math.floor(outSz / 2);
+
+      // Anchor coordinate on 8x8 input corresponding to output cell (selR, selC):
+      // With PyTorch Conv2d(k=3, stride=s, padding=1), window top-left in padded coords is (s*selR, s*selC),
+      // which means the window center in unpadded 0-indexed input is exact (s*selR, s*selC)!
+      // Likewise, Conv2d(k=1, stride=s, padding=0) samples exact input pixel (s*selR, s*selC)!
+      const ancR = stride * selR;
+      const ancC = stride * selC;
+
+      setStatus(
+        shapePill,
+        `$(64{\\times}8{\\times}8) \\to (${cOut}{\\times}${outSz}{\\times}${outSz})$`,
+      );
+      setStatus(subIn, `$64 \\times 8 \\times 8$`);
+      setStatus(subOut, `$${cOut} \\times ${outSz} \\times ${outSz}$ (hover/click)`);
+
+      if (stride === 1) {
+        setStatus(brWeights, '$73{,}728$ params');
+        setStatus(brSpec, '$3{\\times}3,\\,s{=}1 \\to 3{\\times}3,\\,s{=}1$');
+        brChOut.textContent = '64 ch';
+        brChOut.classList.remove('wide');
+
+        setStatus(scWeights, '$0$ params');
+        setStatus(scSpec, 'Identity wire $s(x_\\ell) = x_\\ell$');
+        scChOut.textContent = '64 ch';
+        scChOut.classList.remove('wide');
+      } else {
+        setStatus(brWeights, '$221{,}184$ params');
+        setStatus(brSpec, '$3{\\times}3,\\,s{=}2\\;(64{\\to}128) \\to 3{\\times}3,\\,s{=}1$');
+        brChOut.textContent = '128 ch (2×)';
+        brChOut.classList.add('wide');
+
+        setStatus(scWeights, '$8{,}192$ params');
+        setStatus(scSpec, '$1{\\times}1$ conv $W_s \\star_{s=2} x_\\ell$');
+        scChOut.textContent = '128 ch (2×)';
+        scChOut.classList.add('wide');
+      }
+
+      // Render 8x8 Input Grid
+      const inCellPx = 21;
+      gridIn.style.gridTemplateColumns = `repeat(${IN_SZ}, ${inCellPx}px)`;
+      gridIn.innerHTML = '';
+      for (let r = 0; r < IN_SZ; r++) {
+        for (let c = 0; c < IN_SZ; c++) {
+          const inBranch3x3 = Math.abs(r - ancR) <= 1 && Math.abs(c - ancC) <= 1;
+          const isSkipSampled = r === ancR && c === ancC;
+          const isStrideGridStop = r % stride === 0 && c % stride === 0;
+
+          const cell = document.createElement('div');
+          cell.className = [
+            'g-cell',
+            inBranch3x3 ? 'in-branch' : '',
+            isSkipSampled ? 'in-skip' : '',
+            stride === 2 && isStrideGridStop && !isSkipSampled ? 'stride-stop' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          cell.style.width = `${inCellPx}px`;
+          cell.style.height = `${inCellPx}px`;
+          gridIn.appendChild(cell);
+        }
+      }
+
+      // Render Output Grid (clickable & hoverable)
+      const outCellPx = outSz === 4 ? 32 : 21;
+      gridOut.style.gridTemplateColumns = `repeat(${outSz}, ${outCellPx}px)`;
+      gridOut.innerHTML = '';
+      for (let r = 0; r < outSz; r++) {
+        for (let c = 0; c < outSz; c++) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          const selected = r === selR && c === selC;
+          btn.className = `g-cell out-btn${selected ? ' selected' : ''}`;
+          btn.style.width = `${outCellPx}px`;
+          btn.style.height = `${outCellPx}px`;
+          btn.setAttribute('aria-label', `Inspect output cell (${r}, ${c})`);
+          const pick = () => {
+            selR = r;
+            selC = c;
+            render();
+          };
+          btn.addEventListener('mouseenter', pick);
+          btn.addEventListener('click', pick);
+          gridOut.appendChild(btn);
+        }
+      }
+
+      setStatus(
+        status,
+        stride === 1
+          ? `Output $[${selR}, ${selC}]$ adds the $3{\\times}3$ branch response around $[${ancR}, ${ancC}]$ to the exact input vector $x_\\ell[:, ${ancR}, ${ancC}]$ ($0$ shortcut parameters).`
+          : `Output $[${selR}, ${selC}]$ adds the strided $3{\\times}3$ branch response centered at $[${ancR}, ${ancC}]$ to $W_s\\,x_\\ell[:, ${ancR}, ${ancC}]$ ($128{\\times}64 = 8{,}192$ shortcut weights, sampling every $2$nd pixel).`,
+      );
+    };
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-stride]')) {
+      b.addEventListener('click', () => {
+        stride = Number(b.dataset.stride);
+        selR = stride === 2 ? 1 : 3;
+        selC = stride === 2 ? 1 : 3;
+        root
+          .querySelectorAll('[data-stride]')
+          .forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        render();
+      });
+    }
+
+    render();
+  }
+</script>
+
+<style>
+  .proj-explorer {
+    margin: 2.5rem 0;
+    padding: 1.2rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 0.95rem;
+  }
+  .shape-pill {
+    font-family: var(--mono);
+    font-size: 0.77rem;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.55rem;
+    margin-bottom: 0.7rem;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .proj-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 1.2rem;
+    margin-bottom: 1rem;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+  }
+  .dot-branch {
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    background: rgba(155, 127, 209, 0.32);
+    border: 1.5px solid #9b7fd1;
+  }
+  .dot-skip {
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    background: #0d9488;
+  }
+  @media (prefers-color-scheme: dark) {
+    .dot-skip {
+      background: #2dd4bf;
+    }
+  }
+  .flow-layout {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 0.85rem;
+    align-items: center;
+  }
+  .col-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .col-title {
+    margin: 0;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .col-sub {
+    margin: 0 0 0.3rem;
+    font-family: var(--mono);
+    font-size: 0.69rem;
+    color: var(--muted);
+  }
+  .sp-grid {
+    display: grid;
+    gap: 2px;
+  }
+  .proj-explorer :global(.g-cell) {
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    background: var(--bg);
+    position: relative;
+    transition: background-color 90ms ease, border-color 90ms ease;
+  }
+  .proj-explorer :global(.g-cell.stride-stop::after) {
+    content: '';
+    position: absolute;
+    inset: 6px;
+    border-radius: 50%;
+    background: var(--muted);
+    opacity: 0.38;
+  }
+  .proj-explorer :global(.g-cell.in-branch) {
+    background: rgba(155, 127, 209, 0.28);
+    border-color: #9b7fd1;
+  }
+  .proj-explorer :global(.g-cell.in-skip) {
+    background: #0d9488;
+    border-color: #0d9488;
+  }
+  @media (prefers-color-scheme: dark) {
+    .proj-explorer :global(.g-cell.in-skip) {
+      background: #2dd4bf;
+      border-color: #2dd4bf;
+    }
+  }
+  .proj-explorer :global(.out-btn) {
+    cursor: pointer;
+  }
+  .proj-explorer :global(.out-btn:hover) {
+    border-color: var(--accent);
+  }
+  .proj-explorer :global(.out-btn.selected) {
+    background: color-mix(in srgb, var(--accent) 32%, var(--bg));
+    border: 2px solid var(--accent);
+  }
+  .mid-branches {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    min-width: 0;
+  }
+  .branch-box {
+    padding: 0.55rem 0.7rem;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .top-box {
+    border-left: 3px solid #9b7fd1;
+  }
+  .bot-box {
+    border-left: 3px solid #0d9488;
+  }
+  @media (prefers-color-scheme: dark) {
+    .bot-box {
+      border-left-color: #2dd4bf;
+    }
+  }
+  .box-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.35rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+  }
+  .box-weights {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .box-spec {
+    margin: 0.22rem 0 0.42rem;
+    font-family: var(--mono);
+    font-size: 0.71rem;
+    color: var(--muted);
+  }
+  .ch-meter {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+  }
+  .ch-arr {
+    color: var(--muted);
+  }
+  .ch-bar {
+    padding: 0.12rem 0.45rem;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
+    transition: padding 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .ch-bar.wide {
+    padding: 0.12rem 0.85rem;
+    color: var(--fg);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  .plus-col {
+    font-family: var(--mono);
+    font-size: 1.2rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  @media (max-width: 720px) {
+    .flow-layout {
+      grid-template-columns: 1fr;
+      justify-items: center;
+    }
+    .mid-branches {
+      width: 100%;
+    }
+  }
+</style>

@@ -1,0 +1,494 @@
+<figure class="stream-explorer" data-stream-explorer>
+  <div class="figure-heading">
+    <span>Residual Stream &amp; Block Ablation Playground</span>
+  </div>
+
+  <div class="top-controls">
+    <div class="ctl-group">
+      <span class="ctl-label">Architecture</span>
+      <div class="viz-seg" role="group" aria-label="Architecture mode">
+        <button type="button" data-arch="resnet" aria-pressed="true" data-btn-res>ResNet</button>
+        <button type="button" data-arch="plain" aria-pressed="false" data-btn-pln>Plain stack</button>
+      </div>
+    </div>
+
+    <button type="button" class="toggle-drop-btn" data-drop-selected>Disable selected block</button>
+    <button type="button" class="reset-btn" data-reset-blocks hidden>Restore all</button>
+  </div>
+
+  <div class="blocks-strip" role="group" aria-label="Inspect or disable blocks along the stream" data-blocks-strip></div>
+
+  <div class="panels-row">
+    <div class="map-card">
+      <p class="panel-cap" data-cap-in></p>
+      <canvas width="156" height="156" data-canvas-in role="img" aria-label="Incoming stream state"></canvas>
+    </div>
+    <div class="op-glyph" data-op-plus>+</div>
+    <div class="map-card">
+      <p class="panel-cap" data-cap-f></p>
+      <canvas width="156" height="156" data-canvas-f role="img" aria-label="Residual branch correction"></canvas>
+    </div>
+    <div class="op-glyph">=</div>
+    <div class="map-card">
+      <p class="panel-cap" data-cap-out></p>
+      <canvas width="156" height="156" data-canvas-out role="img" aria-label="Stream state after block"></canvas>
+    </div>
+    <div class="op-glyph">→</div>
+    <div class="map-card">
+      <p class="panel-cap" data-cap-final></p>
+      <canvas width="156" height="156" data-canvas-final role="img" aria-label="Final output after block 5"></canvas>
+    </div>
+  </div>
+
+  <p class="viz-status" data-status></p>
+</figure>
+
+<script>
+  import { setStatus } from '../../lib/viz';
+
+  // 5-block spatial feature refinement stream on a 64x64 scene (ring + crosshairs + background clutter + speckle).
+  // Each residual block applies a small, interpretable spatial refinement F_l(x_{l-1}):
+  //   Block 1: suppress high-frequency sensor speckle (local smoothing residual)
+  //   Block 2: remove slow background illumination gradient (wide high-pass correction)
+  //   Block 3: sharpen vertical target edges
+  //   Block 4: sharpen horizontal target edges
+  //   Block 5: boost localized corner/center intersections
+  // In ResNet mode, disabling block l sets F_l = 0, so x_{l-1} passes straight through untouched (graceful degradation).
+  // In Plain mode, each layer outputs H_l(x_{l-1}) directly with no skip wire, so disabling block l zeroes x_l and kills all downstream blocks!
+
+  const N = 64;
+  const NUM_BLOCKS = 5;
+
+  const BLOCK_NAMES = [
+    '1 · denoise',
+    '2 · de-glare',
+    '3 · vert. edges',
+    '4 · horiz. edges',
+    '5 · sharpen',
+  ];
+
+  // Build deterministic noisy input X_0 with uneven lighting + geometric target
+  const x0 = new Float32Array(N * N);
+  const cleanRef = new Float32Array(N * N);
+  {
+    let s = 9001;
+    const rnd = () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const dy = r - 31.5;
+        const dx = c - 31.5;
+        const dist = Math.hypot(dx, dy);
+        const ring = dist >= 16 && dist <= 22 ? 0.72 : 0;
+        const crossV = Math.abs(dx) <= 2.2 && dist <= 13 ? 0.78 : 0;
+        const crossH = Math.abs(dy) <= 2.2 && dist <= 13 ? 0.78 : 0;
+        const target = Math.max(ring, crossV, crossH);
+        cleanRef[r * N + c] = 0.14 + target;
+
+        // Add diagonal illumination ramp + speckle noise
+        const glare = 0.34 * ((r / N) * 0.7 + (1 - c / N) * 0.5 - 0.3);
+        const u1 = Math.max(1e-6, rnd());
+        const u2 = rnd();
+        const noise = 0.13 * Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+        x0[r * N + c] = Math.max(0, Math.min(1, 0.22 + target * 0.68 + glare + noise));
+      }
+    }
+  }
+
+  const conv3 = (src: Float32Array, k: number[]) => {
+    const out = new Float32Array(N * N);
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        let sum = 0;
+        for (let u = -1; u <= 1; u++) {
+          const rr = Math.max(0, Math.min(N - 1, r + u));
+          for (let v = -1; v <= 1; v++) {
+            const cc = Math.max(0, Math.min(N - 1, c + v));
+            sum += src[rr * N + cc] * k[(u + 1) * 3 + (v + 1)];
+          }
+        }
+        out[r * N + c] = sum;
+      }
+    }
+    return out;
+  };
+
+  const boxBlurWide = (src: Float32Array, rad: number) => {
+    const out = new Float32Array(N * N);
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        let s = 0;
+        let cnt = 0;
+        for (let u = -rad; u <= rad; u += 2) {
+          const rr = r + u;
+          if (rr < 0 || rr >= N) continue;
+          for (let v = -rad; v <= rad; v += 2) {
+            const cc = c + v;
+            if (cc < 0 || cc >= N) continue;
+            s += src[rr * N + cc];
+            cnt++;
+          }
+        }
+        out[r * N + c] = s / Math.max(1, cnt);
+      }
+    }
+    return out;
+  };
+
+  // Compute small residual update F_l(x) for block index l in 0..4
+  const computeResidualBranch = (l: number, inp: Float32Array): Float32Array => {
+    const out = new Float32Array(N * N);
+    if (l === 0) {
+      // Smooth minus self -> removes high-frequency speckle while keeping structures
+      const sm = conv3(inp, [1 / 16, 2 / 16, 1 / 16, 2 / 16, 4 / 16, 2 / 16, 1 / 16, 2 / 16, 1 / 16]);
+      for (let i = 0; i < N * N; i++) out[i] = 0.85 * (sm[i] - inp[i]);
+    } else if (l === 1) {
+      // Subtract slow background illumination drift toward neutral baseline 0.16
+      const bg = boxBlurWide(inp, 12);
+      for (let i = 0; i < N * N; i++) out[i] = -0.75 * (bg[i] - 0.22);
+    } else if (l === 2) {
+      // Horizontal second-difference contrast refinement along vertical edges
+      const d2x = conv3(inp, [0, 0, 0, -0.22, 0.44, -0.22, 0, 0, 0]);
+      for (let i = 0; i < N * N; i++) out[i] = d2x[i];
+    } else if (l === 3) {
+      // Vertical second-difference contrast refinement along horizontal edges
+      const d2y = conv3(inp, [0, -0.22, 0, 0, 0.44, 0, 0, -0.22, 0]);
+      for (let i = 0; i < N * N; i++) out[i] = d2y[i];
+    } else {
+      // Soft threshold refinement suppressing residual background haze & boosting bright target
+      for (let i = 0; i < N * N; i++) {
+        const v = inp[i];
+        out[i] = v > 0.36 ? 0.16 * (1 - v) : -0.24 * Math.max(0, v - 0.1);
+      }
+    }
+    return out;
+  };
+
+  const l2Norm = (a: Float32Array) => {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * a[i];
+    return Math.sqrt(s);
+  };
+
+  const renderMap = (canvas: HTMLCanvasElement, data: Float32Array, signed: boolean) => {
+    const ctx = canvas.getContext('2d')!;
+    const off = document.createElement('canvas');
+    off.width = N;
+    off.height = N;
+    const octx = off.getContext('2d')!;
+    const img = octx.createImageData(N, N);
+    const px = img.data;
+
+    for (let i = 0; i < N * N; i++) {
+      const val = data[i];
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      if (!signed) {
+        const c = Math.round(Math.max(0, Math.min(1, val)) * 255);
+        r = c;
+        g = c;
+        b = c;
+      } else {
+        const cl = Math.max(-1, Math.min(1, val * 3.4));
+        if (cl >= 0) {
+          r = Math.round(236 * (1 - cl) + 98 * cl);
+          g = Math.round(238 * (1 - cl) + 72 * cl);
+          b = Math.round(242 * (1 - cl) + 178 * cl);
+        } else {
+          const a = -cl;
+          r = Math.round(236 * (1 - a) + 218 * a);
+          g = Math.round(238 * (1 - a) + 82 * a);
+          b = Math.round(242 * (1 - a) + 64 * a);
+        }
+      }
+      px[i * 4] = r;
+      px[i * 4 + 1] = g;
+      px[i * 4 + 2] = b;
+      px[i * 4 + 3] = 255;
+    }
+    octx.putImageData(img, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
+  };
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-stream-explorer]')) {
+    const strip = root.querySelector<HTMLElement>('[data-blocks-strip]')!;
+    const dropBtn = root.querySelector<HTMLButtonElement>('[data-drop-selected]')!;
+    const resetBtn = root.querySelector<HTMLButtonElement>('[data-reset-blocks]')!;
+    const capIn = root.querySelector<HTMLElement>('[data-cap-in]')!;
+    const capF = root.querySelector<HTMLElement>('[data-cap-f]')!;
+    const capOut = root.querySelector<HTMLElement>('[data-cap-out]')!;
+    const capFinal = root.querySelector<HTMLElement>('[data-cap-final]')!;
+    const opPlus = root.querySelector<HTMLElement>('[data-op-plus]')!;
+    const cIn = root.querySelector<HTMLCanvasElement>('[data-canvas-in]')!;
+    const cF = root.querySelector<HTMLCanvasElement>('[data-canvas-f]')!;
+    const cOut = root.querySelector<HTMLCanvasElement>('[data-canvas-out]')!;
+    const cFinal = root.querySelector<HTMLCanvasElement>('[data-canvas-final]')!;
+    const status = root.querySelector<HTMLElement>('[data-status]')!;
+
+    setStatus(root.querySelector<HTMLElement>('[data-btn-res]')!, 'ResNet ($x + \\mathcal{F}(x)$)');
+    setStatus(root.querySelector<HTMLElement>('[data-btn-pln]')!, 'Plain stack ($\\mathcal{H}(x)$)');
+    setStatus(capFinal, 'Final output ($x_5$)');
+
+    let arch: 'resnet' | 'plain' = 'resnet';
+    let sel = 2; // 0-indexed -> Block 3 selected initially
+    const disabled = [false, false, false, false, false];
+
+    const render = () => {
+      const states: Float32Array[] = [x0];
+      const branches: Float32Array[] = [];
+
+      for (let l = 0; l < NUM_BLOCKS; l++) {
+        const prev = states[l];
+        if (disabled[l]) {
+          const zero = new Float32Array(N * N);
+          branches.push(zero);
+          // ResNet: x_l = x_{l-1} + 0 = x_{l-1}! Plain: x_l = 0 (layer output zeroed, no skip path!)
+          states.push(arch === 'resnet' ? prev : zero);
+        } else {
+          const f = computeResidualBranch(l, prev);
+          branches.push(f);
+          const next = new Float32Array(N * N);
+          for (let i = 0; i < N * N; i++) next[i] = Math.max(0, prev[i] + f[i]);
+          states.push(next);
+        }
+      }
+
+      // Render clickable block pills
+      strip.innerHTML = '';
+      for (let l = 0; l < NUM_BLOCKS; l++) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = [
+          'blk-pill',
+          l === sel ? 'selected' : '',
+          disabled[l] ? 'disabled-blk' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const rel = l2Norm(branches[l]) / Math.max(1e-6, l2Norm(states[l]));
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'blk-name';
+        nameSpan.textContent = BLOCK_NAMES[l];
+        const metaSpan = document.createElement('span');
+        metaSpan.className = 'blk-meta';
+        setStatus(
+          metaSpan,
+          disabled[l] ? 'disabled' : `$\\|\\mathcal{F}\\|/\\|x\\| = ${rel.toFixed(2)}$`,
+        );
+        btn.append(nameSpan, metaSpan);
+        btn.addEventListener('click', () => {
+          sel = l;
+          render();
+        });
+        strip.appendChild(btn);
+      }
+
+      const bNum = sel + 1;
+      dropBtn.textContent = disabled[sel] ? `Re-enable block ${bNum}` : `Disable block ${bNum}`;
+      resetBtn.hidden = !disabled.some(Boolean);
+
+      setStatus(capIn, `Input $x_${sel}$`);
+      if (arch === 'resnet') {
+        opPlus.textContent = '+';
+        setStatus(
+          capF,
+          disabled[sel] ? `$\\mathcal{F}_${bNum} = 0$` : `Branch $\\mathcal{F}_${bNum}(x_${sel})$`,
+        );
+      } else {
+        opPlus.textContent = '→';
+        setStatus(
+          capF,
+          disabled[sel] ? `$\\mathcal{H}_${bNum} = 0$` : `Layer $\\mathcal{H}_${bNum}(x_${sel})$`,
+        );
+      }
+      setStatus(capOut, `Updated $x_${bNum}$`);
+
+      renderMap(cIn, states[sel], false);
+      renderMap(cF, arch === 'resnet' ? branches[sel] : states[sel + 1], arch === 'resnet');
+      renderMap(cOut, states[sel + 1], false);
+      renderMap(cFinal, states[NUM_BLOCKS], false);
+
+      // Compute correlation/retention against clean target reference
+      let mseFinal = 0;
+      for (let i = 0; i < N * N; i++) {
+        const d = states[NUM_BLOCKS][i] - cleanRef[i];
+        mseFinal += (d * d) / (N * N);
+      }
+      const nDropped = disabled.filter(Boolean).length;
+      const relSel = l2Norm(branches[sel]) / Math.max(1e-6, l2Norm(states[sel]));
+      setStatus(
+        status,
+        nDropped === 0
+          ? `Block $${bNum}$ nudges the stream by $\\|\\mathcal{F}_${bNum}(x_${sel})\\| / \\|x_${sel}\\| = ${relSel.toFixed(2)}$ · Final target error: $${mseFinal.toFixed(4)}$.`
+          : arch === 'resnet'
+            ? `$${nDropped}$ block(s) disabled: the skip path carries $x$ straight past disabled blocks, keeping final target error at $${mseFinal.toFixed(4)}$.`
+            : `$${nDropped}$ block(s) disabled in Plain stack: with no $+x$ bypass, severing one layer zeroes out all downstream representations (error $${mseFinal.toFixed(4)}$).`,
+      );
+    };
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-arch]')) {
+      b.addEventListener('click', () => {
+        arch = b.dataset.arch as 'resnet' | 'plain';
+        root.querySelectorAll('[data-arch]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        render();
+      });
+    }
+
+    dropBtn.addEventListener('click', () => {
+      disabled[sel] = !disabled[sel];
+      render();
+    });
+
+    resetBtn.addEventListener('click', () => {
+      for (let i = 0; i < NUM_BLOCKS; i++) disabled[i] = false;
+      render();
+    });
+
+    render();
+  }
+</script>
+
+<style>
+  .stream-explorer {
+    margin: 2.6rem 0;
+    padding: 1.25rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .top-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem 1rem;
+    margin-bottom: 0.9rem;
+  }
+  .ctl-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .toggle-drop-btn,
+  .reset-btn {
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.8rem;
+    padding: 0.28rem 0.75rem;
+  }
+  .toggle-drop-btn {
+    margin-left: auto;
+  }
+  .toggle-drop-btn:hover,
+  .reset-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .blocks-strip {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.45rem;
+    margin-bottom: 1.1rem;
+  }
+  .blocks-strip :global(.blk-pill) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.18rem;
+    padding: 0.42rem 0.35rem;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--fg);
+    cursor: pointer;
+    font: inherit;
+    transition: border-color 120ms ease, opacity 120ms ease;
+  }
+  .blocks-strip :global(.blk-pill:hover) {
+    border-color: var(--accent);
+  }
+  .blocks-strip :global(.blk-pill.selected) {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .blocks-strip :global(.blk-pill.disabled-blk) {
+    opacity: 0.48;
+    border-style: dashed;
+  }
+  .blocks-strip :global(.blk-name) {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+  .blocks-strip :global(.blk-meta) {
+    font-family: var(--mono);
+    font-size: 0.66rem;
+    color: var(--muted);
+  }
+  .panels-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.55rem;
+  }
+  .map-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .map-card canvas {
+    width: 138px;
+    height: 138px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    image-rendering: pixelated;
+  }
+  .panel-cap {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  .op-glyph {
+    font-family: var(--mono);
+    font-size: 1.05rem;
+    color: var(--muted);
+    padding-top: 1.1rem;
+  }
+  @media (max-width: 720px) {
+    .blocks-strip {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .toggle-drop-btn {
+      margin-left: 0;
+    }
+    .map-card canvas {
+      width: 118px;
+      height: 118px;
+    }
+  }
+</style>

@@ -1,0 +1,316 @@
+<figure class="grad-highway" data-grad-highway>
+  <div class="figure-heading">
+    <span>Backward Gradient Scale Across Depth</span>
+  </div>
+
+  <div class="sliders">
+    <label>
+      <span data-lbl-depth>Depth L (blocks)</span>
+      <output data-depth-out>48</output>
+      <input type="range" min="6" max="80" step="2" value="48" data-depth />
+    </label>
+    <label>
+      <span data-lbl-gain>Per-layer gain σ</span>
+      <output data-gain-out>0.84</output>
+      <input type="range" min="0.50" max="1.15" step="0.01" value="0.84" data-gain />
+    </label>
+  </div>
+
+  <div class="plot-legend" aria-hidden="true">
+    <span class="leg-item"><i class="swatch pre"></i>pre-activation ResNet</span>
+    <span class="leg-item"><i class="swatch post"></i>post-activation ResNet</span>
+    <span class="leg-item"><i class="swatch plain"></i>plain stack</span>
+  </div>
+
+  <canvas data-canvas role="img" aria-label="Log10 gradient norm from output layer L back to input layer 0"></canvas>
+
+  <p class="viz-status" data-status></p>
+</figure>
+
+<script>
+  import { fitCanvas, redrawOn, setStatus, theme } from '../../lib/viz';
+
+  const DIM = 8;
+  const MAX_L = 80;
+  const mats: Float64Array[] = [];
+  {
+    let s = 1337;
+    const rnd = () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
+    const gauss = () => {
+      const u1 = Math.max(1e-7, rnd());
+      const u2 = rnd();
+      return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    };
+    for (let k = 0; k < MAX_L; k++) {
+      const M = new Float64Array(DIM * DIM);
+      for (let r = 0; r < DIM; r++) {
+        for (let c = 0; c < DIM; c++) M[r * DIM + c] = gauss();
+        for (let prev = 0; prev < r; prev++) {
+          let dot = 0;
+          for (let c = 0; c < DIM; c++) dot += M[r * DIM + c] * M[prev * DIM + c];
+          for (let c = 0; c < DIM; c++) M[r * DIM + c] -= dot * M[prev * DIM + c];
+        }
+        let norm = 0;
+        for (let c = 0; c < DIM; c++) norm += M[r * DIM + c] ** 2;
+        norm = Math.sqrt(Math.max(1e-12, norm));
+        for (let c = 0; c < DIM; c++) M[r * DIM + c] /= norm;
+      }
+      mats.push(M);
+    }
+  }
+
+  const vecNorm = (v: Float64Array) => {
+    let sum = 0;
+    for (let i = 0; i < v.length; i++) sum += v[i] * v[i];
+    return Math.sqrt(sum);
+  };
+
+  const SUP: Record<string, string> = {
+    '-': '⁻',
+    '0': '⁰',
+    '2': '²',
+    '4': '⁴',
+    '6': '⁶',
+    '8': '⁸',
+  };
+  const fmtPow10 = (p: number) =>
+    '10' +
+    String(p)
+      .split('')
+      .map((ch) => SUP[ch] ?? ch)
+      .join('');
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-grad-highway]')) {
+    const canvas = root.querySelector<HTMLCanvasElement>('[data-canvas]')!;
+    const depthIn = root.querySelector<HTMLInputElement>('[data-depth]')!;
+    const gainIn = root.querySelector<HTMLInputElement>('[data-gain]')!;
+    const depthOut = root.querySelector<HTMLOutputElement>('[data-depth-out]')!;
+    const gainOut = root.querySelector<HTMLOutputElement>('[data-gain-out]')!;
+    const status = root.querySelector<HTMLElement>('[data-status]')!;
+    setStatus(root.querySelector<HTMLElement>('[data-lbl-depth]')!, 'Depth $L$ (blocks)');
+    setStatus(root.querySelector<HTMLElement>('[data-lbl-gain]')!, 'Per-layer gain $\\sigma$');
+
+    const draw = () => {
+      const L = Number(depthIn.value);
+      const gain = Number(gainIn.value);
+      depthOut.value = String(L);
+      gainOut.value = gain.toFixed(2);
+
+      let gPlain = new Float64Array(DIM);
+      let gPost = new Float64Array(DIM);
+      let gPre = new Float64Array(DIM);
+      for (let i = 0; i < DIM; i++) {
+        const v = 1 / Math.sqrt(DIM);
+        gPlain[i] = v;
+        gPost[i] = v;
+        gPre[i] = v;
+      }
+
+      const logPlain = new Float64Array(L + 1);
+      const logPost = new Float64Array(L + 1);
+      const logPre = new Float64Array(L + 1);
+      logPlain[L] = 0;
+      logPost[L] = 0;
+      logPre[L] = 0;
+
+      const branchScale = 0.22 * gain;
+
+      for (let ell = L - 1; ell >= 0; ell--) {
+        const Q = mats[ell];
+        const nextPlain = new Float64Array(DIM);
+        const nextPost = new Float64Array(DIM);
+        const nextPre = new Float64Array(DIM);
+
+        for (let r = 0; r < DIM; r++) {
+          let qPlain = 0;
+          let qPost = 0;
+          let qPre = 0;
+          for (let c = 0; c < DIM; c++) {
+            const qrc = Q[r * DIM + c];
+            qPlain += qrc * gPlain[c];
+            qPost += qrc * gPost[c];
+            qPre += qrc * gPre[c];
+          }
+          nextPlain[r] = gain * qPlain;
+          nextPre[r] = gPre[r] + branchScale * qPre;
+          // Post-activation ReLU clips only occasional negative stream entries (mild attenuation)
+          const gate = (r + ell) % 19 === 0 ? 0.0 : 1.0;
+          nextPost[r] = gate * (gPost[r] + branchScale * qPost);
+        }
+
+        gPlain = nextPlain;
+        gPost = nextPost;
+        gPre = nextPre;
+
+        logPlain[ell] = Math.log10(Math.max(1e-12, vecNorm(gPlain)));
+        logPost[ell] = Math.log10(Math.max(1e-12, vecNorm(gPost)));
+        logPre[ell] = Math.log10(Math.max(1e-12, vecNorm(gPre)));
+      }
+
+      const t = theme();
+      const H = 228;
+      const { ctx, width } = fitCanvas(canvas, H);
+      const padL = 50;
+      const padR = 20;
+      const padT = 14;
+      const padB = 30;
+      const plotW = Math.max(80, width - padL - padR);
+      const plotH = H - padT - padB;
+
+      const yMin = -8;
+      const yMax = 4;
+      const xPx = (ell: number) => padL + (ell / L) * plotW;
+      const yPx = (lg: number) =>
+        padT + (1 - (Math.max(yMin, Math.min(yMax, lg)) - yMin) / (yMax - yMin)) * plotH;
+
+      ctx.font = `10.5px ${t.mono}`;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      for (const tick of [-8, -6, -4, -2, 0, 2, 4]) {
+        const py = Math.round(yPx(tick)) + 0.5;
+        ctx.strokeStyle = tick === 0 ? t.muted : t.line;
+        ctx.lineWidth = tick === 0 ? 1.1 : 1;
+        if (tick === 0) ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(padL, py);
+        ctx.lineTo(padL + plotW, py);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = t.muted;
+        ctx.fillText(fmtPow10(tick), padL - 7, py);
+      }
+
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = t.muted;
+      for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+        const ell = Math.round(frac * L);
+        const lbl = ell === 0 ? '0 (input)' : ell === L ? `${L} (loss)` : String(ell);
+        ctx.textAlign = frac === 0 ? 'left' : frac === 1 ? 'right' : 'center';
+        ctx.fillText(lbl, xPx(ell), padT + plotH + 8);
+      }
+
+      const drawCurve = (arr: Float64Array, color: string, widthPx: number, dash: number[] = []) => {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = widthPx;
+        ctx.setLineDash(dash);
+        ctx.beginPath();
+        for (let ell = 0; ell <= L; ell++) {
+          const px = xPx(ell);
+          const py = yPx(arr[ell]);
+          ell === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      const coral = '#e05a47';
+      const violet = '#b589d6';
+      drawCurve(logPlain, coral, 2.2);
+      drawCurve(logPost, violet, 1.9, [5, 4]);
+      drawCurve(logPre, t.accent, 2.6);
+
+      const nPlain = 10 ** logPlain[0];
+      const nPre = 10 ** logPre[0];
+      const fmt = (v: number) => (v < 0.01 || v >= 100 ? v.toExponential(1) : v.toFixed(2));
+      setStatus(
+        status,
+        `At block $0$: plain gradient norm $\\|\\partial\\mathcal{L}/\\partial x_0\\| \\approx ${fmt(nPlain)}$ ($\\sigma^L$), pre-activation ResNet $\\approx ${fmt(nPre)}$.`,
+      );
+    };
+
+    depthIn.addEventListener('input', draw);
+    gainIn.addEventListener('input', draw);
+    redrawOn(canvas, draw);
+  }
+</script>
+
+<style>
+  .grad-highway {
+    margin: 2.6rem 0;
+    padding: 1.25rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .sliders {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.5rem;
+    margin-bottom: 0.85rem;
+  }
+  .plot-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem 1.15rem;
+    margin-bottom: 0.55rem;
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    color: var(--muted);
+  }
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .swatch {
+    display: inline-block;
+    width: 15px;
+    height: 0;
+    border-top: 2.3px solid currentColor;
+  }
+  .swatch.pre {
+    color: #0d9488;
+  }
+  @media (prefers-color-scheme: dark) {
+    .swatch.pre {
+      color: #2dd4bf;
+    }
+  }
+  .swatch.post {
+    color: #b589d6;
+    border-top-style: dashed;
+  }
+  .swatch.plain {
+    color: #e05a47;
+  }
+  label {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.35rem 0.6rem;
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+  output {
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  input[type='range'] {
+    grid-column: 1 / -1;
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+    margin: 0;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+  }
+  @media (max-width: 560px) {
+    .sliders {
+      grid-template-columns: 1fr;
+      gap: 0.9rem;
+    }
+  }
+</style>

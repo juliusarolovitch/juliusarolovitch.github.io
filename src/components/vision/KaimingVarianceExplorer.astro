@@ -1,0 +1,606 @@
+<figure class="kaiming-explorer" data-kaiming-explorer>
+  <div class="figure-heading">
+    <span>ReLU Variance Halving &amp; Kaiming Initialization</span>
+    <span class="gain-pill" data-gain-pill></span>
+  </div>
+
+  <div class="controls-row">
+    <div class="ctl-group">
+      <span class="ctl-label">Preset</span>
+      <div class="viz-seg" role="group" aria-label="Weight initialization scale">
+        <button type="button" data-c="1.0" aria-pressed="false" data-btn-xav>Xavier 1/n</button>
+        <button type="button" data-c="2.0" aria-pressed="true" data-btn-kai>Kaiming 2/n</button>
+        <button type="button" data-c="3.0" aria-pressed="false" data-btn-wide>Wide 3/n</button>
+      </div>
+    </div>
+
+    <label class="slider-ctl">
+      <span data-lbl-c>Numerator c</span>
+      <output data-c-out>2.00</output>
+      <input type="range" min="0.6" max="3.2" step="0.05" value="2.0" data-c-slider />
+    </label>
+  </div>
+
+  <div class="plots-grid">
+    <div class="plot-col">
+      <p class="panel-cap" data-cap-step></p>
+      <canvas data-step-cv role="img" aria-label="Single-layer variance transformation from z through ReLU to next pre-activation y"></canvas>
+    </div>
+    <div class="plot-col">
+      <p class="panel-cap" data-cap-depth></p>
+      <canvas data-depth-cv role="img" aria-label="Signal variance across 20 stacked ReLU layers"></canvas>
+    </div>
+  </div>
+</figure>
+
+<script>
+  import { fitCanvas, redrawOn, setStatus, theme } from '../../lib/viz';
+
+  // Deterministic 20-layer Monte Carlo trajectories (width N_IN = 64, M_TRACES = 10 trials)
+  // Precompute normalized base activations at c = 2.0 so scaling by (c / 2)^(l / 2) is exact & instant!
+  const L_MAX = 20;
+  const N_IN = 64;
+  const N_TRIALS = 8;
+  const baseNorms: Float64Array[] = [];
+  {
+    let s = 201502;
+    const rnd = () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
+    const gauss = () => {
+      const u1 = Math.max(1e-7, rnd());
+      const u2 = rnd();
+      return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    };
+
+    // Fixed Kaiming weights (c = 2 -> std = sqrt(2 / N_IN)) across 20 layers
+    const weights: Float64Array[] = [];
+    const kStd = Math.sqrt(2 / N_IN);
+    for (let l = 0; l < L_MAX; l++) {
+      const W = new Float64Array(N_IN * N_IN);
+      for (let i = 0; i < W.length; i++) W[i] = gauss() * kStd;
+      weights.push(W);
+    }
+
+    for (let tr = 0; tr < N_TRIALS; tr++) {
+      const curve = new Float64Array(L_MAX + 1);
+      let z = new Float64Array(N_IN);
+      let e0 = 0;
+      for (let i = 0; i < N_IN; i++) {
+        z[i] = gauss();
+        e0 += (z[i] * z[i]) / N_IN;
+      }
+      // Normalize input energy to exact 1.0
+      const inv0 = 1 / Math.sqrt(e0);
+      for (let i = 0; i < N_IN; i++) z[i] *= inv0;
+      curve[0] = 1.0;
+
+      for (let l = 0; l < L_MAX; l++) {
+        const W = weights[l];
+        const nextZ = new Float64Array(N_IN);
+        let sq = 0;
+        for (let r = 0; r < N_IN; r++) {
+          let sum = 0;
+          for (let col = 0; col < N_IN; col++) {
+            const x = z[col] > 0 ? z[col] : 0;
+            sum += W[r * N_IN + col] * x;
+          }
+          nextZ[r] = sum;
+          sq += (sum * sum) / N_IN;
+        }
+        z = nextZ;
+        curve[l + 1] = sq;
+      }
+      baseNorms.push(curve);
+    }
+  }
+
+  const SUP: Record<string, string> = {
+    '-': '⁻',
+    '+': '⁺',
+    '0': '⁰',
+    '1': '¹',
+    '2': '²',
+    '3': '³',
+    '4': '⁴',
+    '5': '⁵',
+    '6': '⁶',
+  };
+  const fmtPow10 = (p: number) =>
+    p === 0
+      ? '1'
+      : '10' +
+        String(p)
+          .split('')
+          .map((ch) => SUP[ch] ?? ch)
+          .join('');
+
+  const gaussPdf = (x: number, sigma: number) =>
+    Math.exp(-(x * x) / (2 * sigma * sigma)) / (Math.sqrt(2 * Math.PI) * sigma);
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-kaiming-explorer]')) {
+    const stepCv = root.querySelector<HTMLCanvasElement>('[data-step-cv]')!;
+    const depthCv = root.querySelector<HTMLCanvasElement>('[data-depth-cv]')!;
+    const gainPill = root.querySelector<HTMLElement>('[data-gain-pill]')!;
+    const slider = root.querySelector<HTMLInputElement>('[data-c-slider]')!;
+    const cOut = root.querySelector<HTMLOutputElement>('[data-c-out]')!;
+    const presetBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-c]')];
+
+    setStatus(root.querySelector<HTMLElement>('[data-btn-xav]')!, 'Xavier $1/n_{\\text{in}}$');
+    setStatus(root.querySelector<HTMLElement>('[data-btn-kai]')!, 'Kaiming $2/n_{\\text{in}}$');
+    setStatus(root.querySelector<HTMLElement>('[data-btn-wide]')!, 'Wide $3/n_{\\text{in}}$');
+    setStatus(root.querySelector<HTMLElement>('[data-lbl-c]')!, '$c$ in $\\sigma_w^2 = c / n_{\\text{in}}$');
+    setStatus(
+      root.querySelector<HTMLElement>('[data-cap-step]')!,
+      'One step: $z \\to \\operatorname{ReLU}(z) \\to y$',
+    );
+    setStatus(
+      root.querySelector<HTMLElement>('[data-cap-depth]')!,
+      'Pre-activation variance $\\operatorname{Var}(z_\\ell)$ across $20$ layers',
+    );
+
+    let cVal = 2.0;
+
+    const syncButtons = () => {
+      for (const b of presetBtns) {
+        const match = Math.abs(Number(b.dataset.c) - cVal) < 0.025;
+        b.setAttribute('aria-pressed', String(match));
+      }
+    };
+
+    const draw = () => {
+      const t = theme();
+      const coral = '#e05a47';
+      const violet = '#9b7fd1';
+      const factor = cVal / 2; // per-layer variance multiplier (1/2) * n_in * (c / n_in) = c / 2
+      cOut.value = cVal.toFixed(2);
+      setStatus(
+        gainPill,
+        `$\\operatorname{Var}(y)/\\operatorname{Var}(z) = \\tfrac{1}{2}c = ${factor.toFixed(2)}\\times$`,
+      );
+
+      const H = 236;
+
+      // 1. Left canvas: 3 stacked mini-distributions aligned on x in [-3.2, 3.2]
+      {
+        const { ctx, width } = fitCanvas(stepCv, H);
+        const padL = 16;
+        const padR = 16;
+        const pW = Math.max(120, width - padL - padR);
+        const xMin = -3.2;
+        const xMax = 3.2;
+        const xPx = (v: number) => padL + ((v - xMin) / (xMax - xMin)) * pW;
+        const zeroX = Math.round(xPx(0)) + 0.5;
+
+        const lanes = [
+          { baseY: 66, peakH: 40, titleL: '1. Input z', titleR: 'Var(z) = 1.00' },
+          { baseY: 140, peakH: 40, titleL: '2. x = ReLU(z)', titleR: 'E[x²] = 0.50  (÷2)' },
+          {
+            baseY: 214,
+            peakH: 40,
+            titleL: '3. Next y = Σ wᵢxᵢ',
+            titleR: `Var(y) = ${factor.toFixed(2)}`,
+          },
+        ];
+
+        // Shared vertical 0-axis guide
+        ctx.save();
+        ctx.strokeStyle = t.line;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(zeroX, 14);
+        ctx.lineTo(zeroX, H - 16);
+        ctx.stroke();
+        ctx.restore();
+
+        const maxPdfRef = gaussPdf(0, 1); // ~0.3989
+
+        // Lane 1: z ~ N(0, 1), left half tinted coral (to be clipped), right half tinted teal
+        {
+          const { baseY, peakH, titleL, titleR } = lanes[0];
+          const yPdf = (v: number) => baseY - (gaussPdf(v, 1) / maxPdfRef) * peakH;
+
+          // Negative half (clipped next)
+          ctx.fillStyle = 'rgba(224, 90, 71, 0.16)';
+          ctx.beginPath();
+          ctx.moveTo(xPx(xMin), baseY);
+          for (let s = 0; s <= 48; s++) {
+            const v = xMin + (0 - xMin) * (s / 48);
+            ctx.lineTo(xPx(v), yPdf(v));
+          }
+          ctx.lineTo(xPx(0), baseY);
+          ctx.closePath();
+          ctx.fill();
+
+          // Positive half (survives ReLU)
+          ctx.fillStyle = 'rgba(45, 212, 191, 0.16)';
+          ctx.beginPath();
+          ctx.moveTo(xPx(0), baseY);
+          for (let s = 0; s <= 48; s++) {
+            const v = (xMax * s) / 48;
+            ctx.lineTo(xPx(v), yPdf(v));
+          }
+          ctx.lineTo(xPx(xMax), baseY);
+          ctx.closePath();
+          ctx.fill();
+
+          // Curve stroke
+          ctx.strokeStyle = t.fg;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          for (let s = 0; s <= 96; s++) {
+            const v = xMin + ((xMax - xMin) * s) / 96;
+            s === 0 ? ctx.moveTo(xPx(v), yPdf(v)) : ctx.lineTo(xPx(v), yPdf(v));
+          }
+          ctx.stroke();
+
+          ctx.strokeStyle = t.line;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(padL, baseY + 0.5);
+          ctx.lineTo(padL + pW, baseY + 0.5);
+          ctx.stroke();
+
+          ctx.font = `10px ${t.mono}`;
+          ctx.fillStyle = t.muted;
+          ctx.textBaseline = 'bottom';
+          ctx.textAlign = 'left';
+          ctx.fillText(titleL, padL, baseY - peakH - 5);
+          ctx.textAlign = 'right';
+          ctx.fillText(titleR, padL + pW, baseY - peakH - 5);
+        }
+
+        // Lane 2: x = ReLU(z): zeroed left half + point mass spike at 0 + positive bell right half
+        {
+          const { baseY, peakH, titleL, titleR } = lanes[1];
+          const yPdf = (v: number) => baseY - (gaussPdf(v, 1) / maxPdfRef) * peakH;
+
+          // Positive half fill
+          ctx.fillStyle = 'rgba(45, 212, 191, 0.20)';
+          ctx.beginPath();
+          ctx.moveTo(xPx(0), baseY);
+          for (let s = 0; s <= 48; s++) {
+            const v = (xMax * s) / 48;
+            ctx.lineTo(xPx(v), yPdf(v));
+          }
+          ctx.lineTo(xPx(xMax), baseY);
+          ctx.closePath();
+          ctx.fill();
+
+          // Flat zero line on negative side (coral)
+          ctx.strokeStyle = coral;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(xPx(xMin), baseY);
+          ctx.lineTo(xPx(0), baseY);
+          ctx.stroke();
+
+          // Positive curve
+          ctx.strokeStyle = t.accent;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          for (let s = 0; s <= 48; s++) {
+            const v = (xMax * s) / 48;
+            s === 0 ? ctx.moveTo(xPx(v), yPdf(v)) : ctx.lineTo(xPx(v), yPdf(v));
+          }
+          ctx.stroke();
+
+          // Dirac spike at x = 0 representing 50% clipped mass
+          const spikeTop = baseY - peakH + 2;
+          ctx.strokeStyle = coral;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(zeroX, baseY);
+          ctx.lineTo(zeroX, spikeTop);
+          ctx.stroke();
+          ctx.fillStyle = coral;
+          ctx.beginPath();
+          ctx.arc(zeroX, spikeTop, 3, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.font = `9.5px ${t.mono}`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('50% → 0', zeroX - 6, baseY - peakH * 0.52);
+
+          ctx.strokeStyle = t.line;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(padL, baseY + 0.5);
+          ctx.lineTo(padL + pW, baseY + 0.5);
+          ctx.stroke();
+
+          ctx.font = `10px ${t.mono}`;
+          ctx.fillStyle = t.muted;
+          ctx.textBaseline = 'bottom';
+          ctx.textAlign = 'left';
+          ctx.fillText(titleL, padL, baseY - peakH - 5);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = coral;
+          ctx.fillText(titleR, padL + pW, baseY - peakH - 5);
+        }
+
+        // Lane 3: y ~ N(0, c/2) compared against dashed N(0, 1) target width
+        {
+          const { baseY, peakH, titleL, titleR } = lanes[2];
+          const sigY = Math.sqrt(factor);
+          // Cap visual height cleanly when sigma is tiny so spike stays inside lane
+          const yPdfTarget = (v: number) => baseY - (gaussPdf(v, 1) / maxPdfRef) * peakH;
+          const yPdfActual = (v: number) =>
+            baseY - Math.min(1.12, gaussPdf(v, sigY) / maxPdfRef) * peakH;
+
+          const col =
+            Math.abs(factor - 1) < 0.06 ? t.accent : factor < 1 ? coral : violet;
+
+          // Fill under actual y distribution
+          ctx.fillStyle =
+            Math.abs(factor - 1) < 0.06
+              ? 'rgba(45, 212, 191, 0.18)'
+              : factor < 1
+                ? 'rgba(224, 90, 71, 0.16)'
+                : 'rgba(155, 127, 209, 0.18)';
+          ctx.beginPath();
+          ctx.moveTo(xPx(xMin), baseY);
+          for (let s = 0; s <= 96; s++) {
+            const v = xMin + ((xMax - xMin) * s) / 96;
+            ctx.lineTo(xPx(v), yPdfActual(v));
+          }
+          ctx.lineTo(xPx(xMax), baseY);
+          ctx.closePath();
+          ctx.fill();
+
+          // Dashed reference N(0, 1) curve
+          ctx.save();
+          ctx.strokeStyle = t.muted;
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          for (let s = 0; s <= 96; s++) {
+            const v = xMin + ((xMax - xMin) * s) / 96;
+            s === 0 ? ctx.moveTo(xPx(v), yPdfTarget(v)) : ctx.lineTo(xPx(v), yPdfTarget(v));
+          }
+          ctx.stroke();
+          ctx.restore();
+
+          // Actual curve
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          for (let s = 0; s <= 96; s++) {
+            const v = xMin + ((xMax - xMin) * s) / 96;
+            s === 0 ? ctx.moveTo(xPx(v), yPdfActual(v)) : ctx.lineTo(xPx(v), yPdfActual(v));
+          }
+          ctx.stroke();
+
+          ctx.strokeStyle = t.line;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(padL, baseY + 0.5);
+          ctx.lineTo(padL + pW, baseY + 0.5);
+          ctx.stroke();
+
+          ctx.font = `10px ${t.mono}`;
+          ctx.textBaseline = 'bottom';
+          ctx.textAlign = 'left';
+          ctx.fillStyle = t.muted;
+          ctx.fillText(titleL, padL, baseY - peakH - 5);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = col;
+          ctx.fillText(titleR, padL + pW, baseY - peakH - 5);
+
+          // Bottom axis ticks
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = t.muted;
+          for (const xv of [-2, 0, 2]) {
+            ctx.textAlign = 'center';
+            ctx.fillText(xv > 0 ? `+${xv}` : String(xv), xPx(xv), baseY + 4);
+          }
+        }
+      }
+
+      // 2. Right canvas: Variance across L = 0..20 layers on log10 scale
+      {
+        const { ctx, width } = fitCanvas(depthCv, H);
+        const padL = 44;
+        const padR = 16;
+        const padT = 14;
+        const padB = 26;
+        const pW = Math.max(100, width - padL - padR);
+        const pH = H - padT - padB;
+
+        const lgMin = -6;
+        const lgMax = 4;
+        const xPx = (l: number) => padL + (l / L_MAX) * pW;
+        const yPx = (lg: number) =>
+          padT + (1 - (Math.max(lgMin, Math.min(lgMax, lg)) - lgMin) / (lgMax - lgMin)) * pH;
+
+        ctx.font = `10px ${t.mono}`;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        for (const tick of [-6, -4, -2, 0, 2, 4]) {
+          const py = Math.round(yPx(tick)) + 0.5;
+          ctx.strokeStyle = tick === 0 ? t.muted : t.line;
+          ctx.lineWidth = tick === 0 ? 1.15 : 1;
+          if (tick === 0) ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(padL, py);
+          ctx.lineTo(padL + pW, py);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = t.muted;
+          ctx.fillText(fmtPow10(tick), padL - 6, py);
+        }
+
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = t.muted;
+        for (const l of [0, 5, 10, 15, 20]) {
+          ctx.textAlign = l === 0 ? 'left' : l === 20 ? 'right' : 'center';
+          ctx.fillText(l === 0 ? 'ℓ=0' : String(l), xPx(l), padT + pH + 6);
+        }
+
+        const col =
+          Math.abs(factor - 1) < 0.06 ? t.accent : factor < 1 ? coral : violet;
+
+        // Draw individual empirical Monte Carlo trial curves
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(padL, padT, pW, pH);
+        ctx.clip();
+
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = 0.26;
+        ctx.lineWidth = 1.2;
+        for (let tr = 0; tr < N_TRIALS; tr++) {
+          const base = baseNorms[tr];
+          ctx.beginPath();
+          for (let l = 0; l <= L_MAX; l++) {
+            const empVar = base[l] * Math.pow(factor, l);
+            const lg = Math.log10(Math.max(1e-12, empVar));
+            const px = xPx(l);
+            const py = yPx(lg);
+            l === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+
+        // Analytical theoretical variance curve (c / 2)^l
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let l = 0; l <= L_MAX; l++) {
+          const lg = l * Math.log10(Math.max(1e-6, factor));
+          const px = xPx(l);
+          const py = yPx(lg);
+          l === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        // End-of-network readout badge
+        const v20 = Math.pow(factor, L_MAX);
+        const fmtV =
+          v20 >= 0.01 && v20 < 100 ? v20.toFixed(2) : v20.toExponential(1);
+        const badgeText = `ℓ=20: ${fmtV}×`;
+        ctx.font = `10px ${t.mono}`;
+        ctx.fillStyle = col;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = factor >= 1 ? 'top' : 'bottom';
+        ctx.fillText(badgeText, padL + pW - 4, factor >= 1 ? padT + 4 : padT + pH - 4);
+      }
+    };
+
+    for (const b of presetBtns) {
+      b.addEventListener('click', () => {
+        cVal = Number(b.dataset.c);
+        slider.value = String(cVal);
+        syncButtons();
+        draw();
+      });
+    }
+
+    slider.addEventListener('input', () => {
+      cVal = Number(slider.value);
+      syncButtons();
+      draw();
+    });
+
+    draw();
+    redrawOn(stepCv, draw);
+  }
+</script>
+
+<style>
+  .kaiming-explorer {
+    margin: 2.4rem 0;
+    padding: 1.2rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 0.95rem;
+  }
+  .gain-pill {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem 1.25rem;
+    margin-bottom: 1rem;
+  }
+  .ctl-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .slider-ctl {
+    margin-left: auto;
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    align-items: center;
+    gap: 0.2rem 0.65rem;
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+    min-width: 185px;
+  }
+  .slider-ctl output {
+    text-align: right;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  .slider-ctl input[type='range'] {
+    grid-column: 1 / -1;
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+    margin: 0;
+  }
+  .plots-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.05rem;
+  }
+  .plot-col {
+    min-width: 0;
+  }
+  .panel-cap {
+    margin: 0 0 0.35rem;
+    font-family: var(--mono);
+    font-size: 0.73rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+  }
+  @media (max-width: 640px) {
+    .plots-grid {
+      grid-template-columns: 1fr;
+    }
+    .slider-ctl {
+      margin-left: 0;
+      width: 100%;
+    }
+  }
+</style>

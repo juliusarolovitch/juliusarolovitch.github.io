@@ -1,0 +1,63 @@
+\documentclass[border=10pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta}
+\tikzset{
+  inmap/.style={draw=gray,fill=gray!10,rounded corners=1.2pt,line width=0.7pt},
+  hidmap/.style={draw=blue,fill=blue!9,rounded corners=1.2pt,line width=0.7pt},
+  outmap/.style={draw=orange,fill=orange!11,rounded corners=1.2pt,line width=0.7pt},
+  opbox/.style={draw=blue,fill=blue!8,rounded corners=3pt,line width=0.75pt,font=\scriptsize,align=center,inner sep=4pt},
+  opbox2/.style={draw=purple,fill=purple!9,rounded corners=3pt,line width=0.75pt,font=\scriptsize,align=center,inner sep=4pt},
+  arr/.style={-{Latex[length=1.9mm]},thick,draw=gray},
+  lbl/.style={font=\scriptsize,align=center},
+  sub/.style={font=\scriptsize,text=gray,align=center}
+}
+
+% Draw a 3D stack of #4 feature maps centered vertically at y=0,
+% starting at left x=#1, slice width #2, slice height #3, style #5.
+\newcommand{\vstack}[5]{
+  \foreach \k in {1,...,#4}{
+    \pgfmathsetmacro{\dx}{(\k - 1)*0.08}
+    \pgfmathsetmacro{\dy}{(#4 - \k)*0.055 - (#4 - 1)*0.0275}
+    \pgfmathsetmacro{\xstart}{#1 + \dx}
+    \pgfmathsetmacro{\ystart}{-#3/2 + \dy}
+    \draw[#5] (\xstart, \ystart) rectangle ++(#2, #3);
+  }
+}
+
+\begin{document}
+\begin{tikzpicture}
+
+% 1. Input x (C x H x W)
+\vstack{0.00}{1.26}{1.50}{6}{inmap}
+\node[lbl] at (0.83, 1.26) {Input $x$};
+\node[sub] at (0.83, -1.26) {$C \times H \times W$};
+
+% Layer 1 operator box
+\node[opbox,minimum width=2.46cm,minimum height=1.22cm] (op1) at (3.69, 0)
+  {\textbf{Layer 1}\\[2pt]$3{\times}3$ conv $W_1$\\$\operatorname{BN} \to \operatorname{ReLU}$};
+\draw[arr,draw=blue] (1.80,0) -- (op1.west);
+
+% 2. Hidden h (C x H x W)
+\vstack{5.68}{1.26}{1.50}{6}{hidmap}
+\draw[arr,draw=blue] (op1.east) -- (5.56,0);
+\node[lbl] at (6.51, 1.26) {Hidden $h$};
+\node[sub] at (6.51, -1.26) {$C \times H \times W$};
+
+% Layer 2 operator box
+\node[opbox2,minimum width=2.46cm,minimum height=1.22cm] (op2) at (9.37, 0)
+  {\textbf{Layer 2}\\[2pt]$3{\times}3$ conv $W_2$\\$\operatorname{BN} \to \operatorname{ReLU}$};
+\draw[arr,draw=purple] (7.48,0) -- (op2.west);
+
+% 3. Output H(x) (C x H x W)
+\vstack{11.36}{1.26}{1.50}{6}{outmap}
+\draw[arr,draw=purple] (op2.east) -- (11.24,0);
+\node[lbl] at (12.19, 1.26) {Output $\mathcal{H}(x)$};
+\node[sub] at (12.19, -1.26) {$C \times H \times W$};
+
+% Bottom bracket
+\draw[thick,draw=gray] (0.00,-1.68) -- (0.00,-1.82) -- (13.02,-1.82) -- (13.02,-1.68);
+\node[sub] at (6.51, -2.14) {Plain two-layer block};
+
+\end{tikzpicture}
+\end{document}

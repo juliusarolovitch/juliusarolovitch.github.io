@@ -1,0 +1,597 @@
+<figure class="degradation-playground" data-degradation-playground>
+  <div class="figure-heading">
+    <span>Live Training Playground: Plain vs. Residual Depth</span>
+  </div>
+
+  <div class="controls-row">
+    <div class="ctl-group">
+      <span class="ctl-label">Depth</span>
+      <div class="viz-seg" role="group" aria-label="Number of two-layer blocks">
+        <button type="button" data-depth="2" aria-pressed="false">2 blocks</button>
+        <button type="button" data-depth="6" aria-pressed="false">6 blocks</button>
+        <button type="button" data-depth="12" aria-pressed="true">12 blocks</button>
+      </div>
+    </div>
+
+    <div class="ctl-group">
+      <span class="ctl-label">Target</span>
+      <div class="viz-seg" role="group" aria-label="Target function">
+        <button type="button" data-target="wave" aria-pressed="true" data-btn-wave>x + 0.3 sin(πx)</button>
+        <button type="button" data-target="id" aria-pressed="false" data-btn-id>identity x</button>
+      </div>
+    </div>
+
+    <button type="button" class="replay-btn" data-replay>Replay SGD</button>
+  </div>
+
+  <div class="plot-legend" aria-hidden="true">
+    <span class="leg-item"><i class="swatch res"></i>ResNet</span>
+    <span class="leg-item"><i class="swatch plain"></i>plain stack</span>
+    <span class="leg-item"><i class="swatch target"></i>target</span>
+    <span class="step-readout" data-step-readout></span>
+  </div>
+
+  <div class="plots-grid">
+    <div class="plot-col">
+      <p class="panel-cap" data-cap-fit>Learned function f(x) vs. target</p>
+      <canvas data-fit-canvas role="img" aria-label="Comparison of plain and residual network fits to target function"></canvas>
+    </div>
+    <div class="plot-col">
+      <p class="panel-cap">Training MSE across SGD steps</p>
+      <canvas data-loss-canvas role="img" aria-label="Training loss curves over gradient descent steps"></canvas>
+    </div>
+  </div>
+
+  <p class="viz-status" data-status></p>
+</figure>
+
+<script>
+  import { fitCanvas, redrawOn, setStatus, theme } from '../../lib/viz';
+
+  // Live 1D neural network training in the browser:
+  // Input x in [-1, 1] is lifted to D = 6 channels via fixed P_in, processed by L two-layer ReLU blocks
+  // (either Plain: u_l = ReLU(W2 ReLU(W1 u_{l-1} + b1) + b2) or Residual: u_l = u_{l-1} + W2 ReLU(W1 u_{l-1} + b1)),
+  // then projected to scalar y = w_out^T u_L + b_out.
+  const D = 6;
+  const N_PTS = 33;
+  const TOTAL_STEPS = 160;
+  const P_IN = new Float64Array([0.62, -0.62, 0.45, -0.45, 0.32, -0.32]); // ||P_IN||^2 = 1.0746
+
+  type BlockParams = {
+    W1: Float64Array;
+    b1: Float64Array;
+    W2: Float64Array;
+    b2: Float64Array;
+  };
+
+  type Net = {
+    residual: boolean;
+    blocks: BlockParams[];
+    wOut: Float64Array;
+    bOut: number;
+  };
+
+  const makeRng = (seed: number) => {
+    let s = seed;
+    const u = () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
+    return () => {
+      const a = Math.max(1e-7, u());
+      const b = u();
+      return Math.sqrt(-2 * Math.log(a)) * Math.cos(2 * Math.PI * b);
+    };
+  };
+
+  const initNet = (L: number, residual: boolean, seed: number): Net => {
+    const randn = makeRng(seed);
+    const kaiming = Math.sqrt(2 / D);
+    const blocks: BlockParams[] = [];
+    for (let l = 0; l < L; l++) {
+      const W1 = new Float64Array(D * D);
+      const b1 = new Float64Array(D);
+      const W2 = new Float64Array(D * D);
+      const b2 = new Float64Array(D);
+      const s2 = residual ? 0.18 * kaiming : kaiming;
+      for (let i = 0; i < D * D; i++) {
+        W1[i] = randn() * kaiming;
+        W2[i] = randn() * s2;
+      }
+      for (let i = 0; i < D; i++) b1[i] = 0.05;
+      blocks.push({ W1, b1, W2, b2 });
+    }
+    // Choose wOut aligned with P_IN so an identity trunk u_L = u_0 maps x -> x cleanly
+    let pNorm2 = 0;
+    for (let i = 0; i < D; i++) pNorm2 += P_IN[i] * P_IN[i];
+    const wOut = new Float64Array(D);
+    for (let i = 0; i < D; i++) wOut[i] = P_IN[i] / pNorm2;
+    return { residual, blocks, wOut, bOut: 0 };
+  };
+
+  const forwardOne = (net: Net, x: number) => {
+    const L = net.blocks.length;
+    const u: Float64Array[] = new Array(L + 1);
+    const z1: Float64Array[] = new Array(L);
+    const a1: Float64Array[] = new Array(L);
+    const z2: Float64Array[] = new Array(L);
+
+    const u0 = new Float64Array(D);
+    for (let i = 0; i < D; i++) u0[i] = P_IN[i] * x;
+    u[0] = u0;
+
+    for (let l = 0; l < L; l++) {
+      const blk = net.blocks[l];
+      const prev = u[l];
+      const curZ1 = new Float64Array(D);
+      const curA1 = new Float64Array(D);
+      for (let r = 0; r < D; r++) {
+        let s = blk.b1[r];
+        for (let c = 0; c < D; c++) s += blk.W1[r * D + c] * prev[c];
+        curZ1[r] = s;
+        curA1[r] = s > 0 ? s : 0;
+      }
+      const curZ2 = new Float64Array(D);
+      const nextU = new Float64Array(D);
+      for (let r = 0; r < D; r++) {
+        let s = blk.b2[r];
+        for (let c = 0; c < D; c++) s += blk.W2[r * D + c] * curA1[c];
+        curZ2[r] = s;
+        nextU[r] = net.residual ? prev[r] + s : s > 0 ? s : 0;
+      }
+      z1[l] = curZ1;
+      a1[l] = curA1;
+      z2[l] = curZ2;
+      u[l + 1] = nextU;
+    }
+
+    let y = net.bOut;
+    const last = u[L];
+    for (let i = 0; i < D; i++) y += net.wOut[i] * last[i];
+    return { y, u, z1, a1, z2 };
+  };
+
+  const trainStep = (net: Net, xs: Float64Array, ys: Float64Array, lr: number): number => {
+    const L = net.blocks.length;
+    const dW1 = net.blocks.map(() => new Float64Array(D * D));
+    const db1 = net.blocks.map(() => new Float64Array(D));
+    const dW2 = net.blocks.map(() => new Float64Array(D * D));
+    const db2 = net.blocks.map(() => new Float64Array(D));
+    const dwOut = new Float64Array(D);
+    let dbOut = 0;
+    let mse = 0;
+    const invN = 1 / xs.length;
+
+    for (let p = 0; p < xs.length; p++) {
+      const { y, u, z1, a1, z2 } = forwardOne(net, xs[p]);
+      const diff = y - ys[p];
+      mse += diff * diff * invN;
+      const dy = 2 * diff * invN;
+
+      dbOut += dy;
+      let du = new Float64Array(D);
+      for (let i = 0; i < D; i++) {
+        dwOut[i] += dy * u[L][i];
+        du[i] = dy * net.wOut[i];
+      }
+
+      for (let l = L - 1; l >= 0; l--) {
+        const blk = net.blocks[l];
+        const dz2 = new Float64Array(D);
+        for (let r = 0; r < D; r++) {
+          dz2[r] = net.residual ? du[r] : z2[l][r] > 0 ? du[r] : 0;
+          db2[l][r] += dz2[r];
+          for (let c = 0; c < D; c++) {
+            dW2[l][r * D + c] += dz2[r] * a1[l][c];
+          }
+        }
+
+        const da1 = new Float64Array(D);
+        for (let c = 0; c < D; c++) {
+          let s = 0;
+          for (let r = 0; r < D; r++) s += blk.W2[r * D + c] * dz2[r];
+          da1[c] = z1[l][c] > 0 ? s : 0;
+          db1[l][c] += da1[c];
+          for (let k = 0; k < D; k++) {
+            dW1[l][c * D + k] += da1[c] * u[l][k];
+          }
+        }
+
+        const prevDu = new Float64Array(D);
+        for (let k = 0; k < D; k++) {
+          let s = net.residual ? du[k] : 0;
+          for (let c = 0; c < D; c++) s += blk.W1[c * D + k] * da1[c];
+          prevDu[k] = s;
+        }
+        du = prevDu;
+      }
+    }
+
+    // Global norm clip for numerical stability across all depths
+    let gNorm2 = dbOut * dbOut;
+    for (let i = 0; i < D; i++) gNorm2 += dwOut[i] * dwOut[i];
+    for (let l = 0; l < L; l++) {
+      for (let i = 0; i < D * D; i++) gNorm2 += dW1[l][i] ** 2 + dW2[l][i] ** 2;
+      for (let i = 0; i < D; i++) gNorm2 += db1[l][i] ** 2 + db2[l][i] ** 2;
+    }
+    const gNorm = Math.sqrt(gNorm2);
+    const scale = gNorm > 1.5 ? (lr * 1.5) / gNorm : lr;
+
+    net.bOut -= scale * dbOut;
+    for (let i = 0; i < D; i++) net.wOut[i] -= scale * dwOut[i];
+    for (let l = 0; l < L; l++) {
+      const blk = net.blocks[l];
+      for (let i = 0; i < D * D; i++) {
+        blk.W1[i] -= scale * dW1[l][i];
+        blk.W2[i] -= scale * dW2[l][i];
+      }
+      for (let i = 0; i < D; i++) {
+        blk.b1[i] -= scale * db1[l][i];
+        blk.b2[i] -= scale * db2[l][i];
+      }
+    }
+    return mse;
+  };
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-degradation-playground]')) {
+    const fitEl = root.querySelector<HTMLCanvasElement>('[data-fit-canvas]')!;
+    const lossEl = root.querySelector<HTMLCanvasElement>('[data-loss-canvas]')!;
+    const replayBtn = root.querySelector<HTMLButtonElement>('[data-replay]')!;
+    const stepReadout = root.querySelector<HTMLElement>('[data-step-readout]')!;
+    const status = root.querySelector<HTMLElement>('[data-status]')!;
+    setStatus(root.querySelector<HTMLElement>('[data-btn-wave]')!, '$x + 0.3\\sin(\\pi x)$');
+    setStatus(root.querySelector<HTMLElement>('[data-btn-id]')!, 'identity $x$');
+    setStatus(root.querySelector<HTMLElement>('[data-cap-fit]')!, 'Learned $f(x)$ vs. target');
+
+    let L = 12;
+    let targetMode: 'wave' | 'id' = 'wave';
+    let plainNet = initNet(L, false, 42);
+    let resNet = initNet(L, true, 42);
+    let plainLosses: number[] = [];
+    let resLosses: number[] = [];
+    let stepIdx = 0;
+    let rafId: number | null = null;
+
+    const xs = new Float64Array(N_PTS);
+    const ys = new Float64Array(N_PTS);
+    const buildData = () => {
+      for (let i = 0; i < N_PTS; i++) {
+        const x = -1 + (2 * i) / (N_PTS - 1);
+        xs[i] = x;
+        ys[i] = targetMode === 'wave' ? x + 0.3 * Math.sin(Math.PI * x) : x;
+      }
+    };
+
+    const stopAnim = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
+    const draw = () => {
+      const t = theme();
+      const coral = '#e05a47';
+      const H = 196;
+      stepReadout.textContent = `step ${stepIdx}/${TOTAL_STEPS}`;
+
+      // 1. Function fit plot
+      {
+        const { ctx, width } = fitCanvas(fitEl, H);
+        const padL = 36;
+        const padR = 16;
+        const padT = 12;
+        const padB = 24;
+        const pW = Math.max(80, width - padL - padR);
+        const pH = H - padT - padB;
+
+        const xPx = (x: number) => padL + ((x + 1) / 2) * pW;
+        const yPx = (y: number) => padT + (1 - (Math.max(-1.35, Math.min(1.35, y)) + 1.35) / 2.7) * pH;
+
+        ctx.strokeStyle = t.line;
+        ctx.lineWidth = 1;
+        ctx.font = `10px ${t.mono}`;
+        ctx.fillStyle = t.muted;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        for (const v of [-1, 0, 1]) {
+          const py = Math.round(yPx(v)) + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(padL, py);
+          ctx.lineTo(padL + pW, py);
+          ctx.stroke();
+          ctx.fillText(String(v), padL - 6, py);
+        }
+
+        ctx.textBaseline = 'top';
+        for (const xv of [-1, 0, 1]) {
+          ctx.textAlign = xv === -1 ? 'left' : xv === 1 ? 'right' : 'center';
+          ctx.fillText(String(xv), xPx(xv), padT + pH + 6);
+        }
+
+        // Target curve (dashed)
+        ctx.save();
+        ctx.strokeStyle = t.muted;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        for (let i = 0; i < N_PTS; i++) {
+          const px = xPx(xs[i]);
+          const py = yPx(ys[i]);
+          i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        // Plain net prediction
+        ctx.strokeStyle = coral;
+        ctx.lineWidth = 2.1;
+        ctx.beginPath();
+        for (let i = 0; i < N_PTS; i++) {
+          const py = yPx(forwardOne(plainNet, xs[i]).y);
+          const px = xPx(xs[i]);
+          i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+
+        // Residual net prediction
+        ctx.strokeStyle = t.accent;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let i = 0; i < N_PTS; i++) {
+          const py = yPx(forwardOne(resNet, xs[i]).y);
+          const px = xPx(xs[i]);
+          i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+
+      // 2. Training MSE plot (log10 scale)
+      {
+        const { ctx, width } = fitCanvas(lossEl, H);
+        const padL = 46;
+        const padR = 16;
+        const padT = 12;
+        const padB = 24;
+        const pW = Math.max(80, width - padL - padR);
+        const pH = H - padT - padB;
+
+        const lgMin = -4;
+        const lgMax = 0.5;
+        const sPx = (s: number) => padL + (s / TOTAL_STEPS) * pW;
+        const lPx = (mse: number) => {
+          const lg = Math.log10(Math.max(1e-5, mse));
+          const c = Math.max(lgMin, Math.min(lgMax, lg));
+          return padT + (1 - (c - lgMin) / (lgMax - lgMin)) * pH;
+        };
+
+        ctx.strokeStyle = t.line;
+        ctx.lineWidth = 1;
+        ctx.font = `10px ${t.mono}`;
+        ctx.fillStyle = t.muted;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        const ticks: [number, string][] = [
+          [1, '1'],
+          [0.1, '10⁻¹'],
+          [0.01, '10⁻²'],
+          [0.001, '10⁻³'],
+          [0.0001, '10⁻⁴'],
+        ];
+        for (const [val, lbl] of ticks) {
+          const py = Math.round(lPx(val)) + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(padL, py);
+          ctx.lineTo(padL + pW, py);
+          ctx.stroke();
+          ctx.fillText(lbl, padL - 6, py);
+        }
+
+        ctx.textBaseline = 'top';
+        for (const st of [0, 80, 160]) {
+          ctx.textAlign = st === 0 ? 'left' : st === 160 ? 'right' : 'center';
+          ctx.fillText(String(st), sPx(st), padT + pH + 6);
+        }
+
+        const drawLoss = (arr: number[], col: string, w: number) => {
+          if (arr.length === 0) return;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = w;
+          ctx.beginPath();
+          for (let i = 0; i < arr.length; i++) {
+            const px = sPx(i);
+            const py = lPx(arr[i]);
+            i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        };
+
+        drawLoss(plainLosses, coral, 2.1);
+        drawLoss(resLosses, t.accent, 2.5);
+      }
+
+      const pLoss = plainLosses[plainLosses.length - 1] ?? 0;
+      const rLoss = resLosses[resLosses.length - 1] ?? 0;
+      const fmt = (v: number) => (v < 1e-3 ? v.toExponential(1) : v.toFixed(4));
+      setStatus(
+        status,
+        `Depth $L = ${L}$ blocks ($${2 * L}$ layers) · Training MSE — plain: $${fmt(pLoss)}$, residual: $${fmt(rLoss)}$.`,
+      );
+    };
+
+    const startRun = () => {
+      stopAnim();
+      buildData();
+      plainNet = initNet(L, false, 42 + L);
+      resNet = initNet(L, true, 42 + L);
+      plainLosses = [];
+      resLosses = [];
+      stepIdx = 0;
+
+      const tick = () => {
+        const batchSteps = 3;
+        for (let k = 0; k < batchSteps && stepIdx <= TOTAL_STEPS; k++) {
+          const pl = trainStep(plainNet, xs, ys, 0.065);
+          const rl = trainStep(resNet, xs, ys, 0.065);
+          plainLosses.push(pl);
+          resLosses.push(rl);
+          stepIdx++;
+        }
+        draw();
+        if (stepIdx <= TOTAL_STEPS) {
+          rafId = requestAnimationFrame(tick);
+        } else {
+          rafId = null;
+        }
+      };
+      tick();
+    };
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-depth]')) {
+      b.addEventListener('click', () => {
+        L = Number(b.dataset.depth);
+        root.querySelectorAll('[data-depth]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        startRun();
+      });
+    }
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-target]')) {
+      b.addEventListener('click', () => {
+        targetMode = b.dataset.target as 'wave' | 'id';
+        root.querySelectorAll('[data-target]').forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        startRun();
+      });
+    }
+
+    replayBtn.addEventListener('click', startRun);
+
+    // Run once synchronously on load so initial static state is already converged, then replay smoothly on interaction
+    buildData();
+    plainNet = initNet(L, false, 42 + L);
+    resNet = initNet(L, true, 42 + L);
+    for (let s = 0; s <= TOTAL_STEPS; s++) {
+      plainLosses.push(trainStep(plainNet, xs, ys, 0.065));
+      resLosses.push(trainStep(resNet, xs, ys, 0.065));
+    }
+    stepIdx = TOTAL_STEPS;
+    draw();
+    redrawOn(fitEl, draw);
+  }
+</script>
+
+<style>
+  .degradation-playground {
+    margin: 2.6rem 0;
+    padding: 1.25rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem 1.15rem;
+    margin-bottom: 0.7rem;
+  }
+  .plot-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 1.1rem;
+    margin-bottom: 0.65rem;
+    font-family: var(--mono);
+    font-size: 0.73rem;
+    color: var(--muted);
+  }
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+  }
+  .swatch {
+    display: inline-block;
+    width: 14px;
+    height: 0;
+    border-top: 2.2px solid currentColor;
+  }
+  .swatch.res {
+    color: #0d9488;
+  }
+  @media (prefers-color-scheme: dark) {
+    .swatch.res {
+      color: #2dd4bf;
+    }
+  }
+  .swatch.plain {
+    color: #e05a47;
+  }
+  .swatch.target {
+    color: var(--muted);
+    border-top-style: dashed;
+  }
+  .step-readout {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+  }
+  .ctl-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .replay-btn {
+    margin-left: auto;
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.8rem;
+    padding: 0.28rem 0.8rem;
+  }
+  .replay-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .plots-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+  }
+  .plot-col {
+    min-width: 0;
+  }
+  .panel-cap {
+    margin: 0 0 0.35rem;
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+  }
+  @media (max-width: 620px) {
+    .plots-grid {
+      grid-template-columns: 1fr;
+    }
+    .replay-btn {
+      margin-left: 0;
+    }
+  }
+</style>

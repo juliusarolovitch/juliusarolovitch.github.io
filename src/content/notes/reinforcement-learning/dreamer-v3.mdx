@@ -11,20 +11,29 @@ import ReturnExplorer from '../../../components/dreamer/ReturnExplorer.astro';
 
 ## Introduction
 
-Training embodied intelligence is, in part, difficult because of the data required. Collecting real
-interactions between a robot and its environment can be expensive - a robot needs time to move, an
-environment may need to reset, and a failed attempt might teach only a little. If an agent can learn
-to anticipate the results of its actions, it can improve training efficiency by reducing the number
-of real samples needed to achieve the desired performance on a task.
+In [Useful definitions](/notes/reinforcement-learning/useful-definitions/), we framed reinforcement
+learning around finding a policy $\pi_\theta$ that maximizes expected discounted return:
 
-But predicting the next camera frame is not the whole task. A useful world model needs to preserve
-the information that matters for what happens next, what reward arrives, and whether the episode
-continues. And even a good model does not tell the agent which actions to choose. That is the
-actor’s job.
+$$
+J(\pi_\theta) = \mathbb{E}_{\pi_\theta}\!\left[\sum_{t=0}^{\infty} \gamma^t r_{t+1}\right].
+$$
 
-Dreamer alternates between collecting real experience, fitting its model to replayed sequences, and
-improving its actor and critic on imagined sequences. All three networks develop during training.
-During a particular actor–critic update, the world model stays fixed.
+Model-free algorithms optimize $\pi_\theta$ (or a value function) directly from environment
+transitions, treating the dynamics that generated them as a black box. That leaves most of the
+information in each interaction unused: when rewards are sparse (see [Reward
+functions](/notes/reinforcement-learning/reward-functions/)), an entire failed episode may provide
+almost no reward signal to update the policy, even though the recorded observations $x_t$ and
+actions $a_t$ carry rich, dense supervision about how the world responds to control. Worse, testing
+what a newly updated policy does over multiple steps requires rolling it out in the real
+environment, where physical motion and resets bottleneck data collection to real time.
+
+Instead of learning behavior solely from real-world trial and error, a **world-model** agent uses
+recorded trajectories to learn a compact latent simulator of its environment, predicting how states,
+rewards, and episode termination evolve under any chosen action. **Dreamer V3** alternates between
+collecting real experience, fitting this world model to replayed sequences, and improving an actor
+and critic inside "imagined" latent rollouts while holding the world model fixed. In this note, we
+will build up each stage of that loop, along with exploring the design choices behind Dreamer V3
+that allowed it to master diverse domains with a single set of hyperparameters.
 
 ## Training the World Model
 

@@ -1,0 +1,73 @@
+\documentclass[border=10pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta}
+\tikzset{
+  inmap/.style={draw=gray,fill=gray!10,rounded corners=1.2pt,line width=0.7pt},
+  convmap/.style={draw=blue,fill=blue!9,rounded corners=1.2pt,line width=0.7pt},
+  bnmap/.style={draw=green,fill=green!11,rounded corners=1.2pt,line width=0.75pt},
+  relumap/.style={draw=purple,fill=purple!10,rounded corners=1.2pt,line width=0.7pt},
+  arr/.style={-{Latex[length=1.9mm]},thick,draw=gray},
+  lbl/.style={font=\scriptsize,align=center},
+  sub/.style={font=\scriptsize,text=gray,align=center}
+}
+
+% Draw a 3D stack of #4 feature maps centered vertically at y=0,
+% starting at left x=#1, slice width #2, slice height #3, style #5.
+\newcommand{\vstack}[5]{
+  \foreach \k in {1,...,#4}{
+    \pgfmathsetmacro{\dx}{(\k - 1)*0.08}
+    \pgfmathsetmacro{\dy}{(#4 - \k)*0.055 - (#4 - 1)*0.0275}
+    \pgfmathsetmacro{\xstart}{#1 + \dx}
+    \pgfmathsetmacro{\ystart}{-#3/2 + \dy}
+    \draw[#5] (\xstart, \ystart) rectangle ++(#2, #3);
+  }
+}
+
+\begin{document}
+\begin{tikzpicture}
+
+% 1. Incoming feature maps (C_in x H x W)
+\vstack{0.00}{1.28}{1.52}{3}{inmap}
+\node[lbl] at (0.72, 1.28) {Input};
+\node[sub] at (0.72, -1.26) {$C_{\mathrm{in}} \times H \times W$};
+
+% Arrow 1: Conv layer
+\draw[arr,draw=blue] (1.68,0) -- (2.94,0);
+\node[sub] at (2.31, 0.36) {$k{\times}k$ conv};
+\node[sub] at (2.31, -0.34) {filters};
+
+% 2. Raw Conv output (C x H x W)
+\vstack{3.08}{1.28}{1.52}{6}{convmap}
+\node[lbl] at (3.92, 1.28) {Conv output};
+\node[sub] at (3.92, -1.26) {$C \times H \times W$};
+\node[sub] at (3.92, -1.68) {$C\,C_{\mathrm{in}}k^2$ params};
+
+% Arrow 2: BatchNorm layer
+\draw[arr,draw=green] (5.00,0) -- (6.74,0);
+\node[sub] at (5.87, 0.36) {normalize};
+\node[sub] at (5.87, -0.36) {scale $\gamma_c$, shift $\beta_c$};
+
+% 3. BatchNorm output (same C x H x W shape, standalone layer with 2C params)
+\vstack{6.88}{1.28}{1.52}{6}{bnmap}
+\node[lbl] at (7.72, 1.28) {BatchNorm};
+\node[sub] at (7.72, -1.26) {$C \times H \times W$};
+\node[sub,text=green] at (7.72, -1.68) {$2C$ params ($\gamma, \beta$)};
+
+% Arrow 3: ReLU activation
+\draw[arr,draw=purple] (8.80,0) -- (10.10,0);
+\node[sub] at (9.45, 0.36) {$\operatorname{ReLU}$};
+\node[sub] at (9.45, -0.34) {$\max(0, \cdot)$};
+
+% 4. Activated output (C x H x W)
+\vstack{10.24}{1.28}{1.52}{6}{relumap}
+\node[lbl] at (11.08, 1.28) {Activated output};
+\node[sub] at (11.08, -1.26) {$C \times H \times W$};
+\node[sub] at (11.08, -1.68) {$0$ params};
+
+% Bottom bracket showing the standard Conv -> BN -> ReLU unit
+\draw[thick,draw=blue] (3.08,-2.06) -- (3.08,-2.20) -- (11.92,-2.20) -- (11.92,-2.06);
+\node[sub] at (7.50, -2.52) {Standard normalized conv block};
+
+\end{tikzpicture}
+\end{document}

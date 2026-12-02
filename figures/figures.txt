@@ -14,3 +14,6 @@ projects/fig_warp_mapping_final.tex public/projects/ctc-beam-search/fig_warp_map
 notes/dreamer-rssm-step.tex public/notes/topic-notes/dreamer-rssm-step.svg
 notes/cnn-volume.tex public/notes/reinforcement-learning/cnn-volume.svg
 notes/lenet-architecture.tex public/notes/reinforcement-learning/lenet-architecture.svg
+notes/batchnorm-layer.tex public/notes/reinforcement-learning/batchnorm-layer.svg
+notes/plain-block.tex public/notes/reinforcement-learning/plain-block.svg
+notes/resnet-macro.tex public/notes/reinforcement-learning/resnet-macro.svg

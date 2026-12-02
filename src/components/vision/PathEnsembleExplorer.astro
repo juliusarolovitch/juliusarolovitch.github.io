@@ -1,0 +1,541 @@
+<figure class="path-ensemble" data-path-ensemble>
+  <div class="figure-heading">
+    <span>Unrolled Path Ensemble &amp; Effective Depth</span>
+    <span class="paths-pill" data-paths-pill></span>
+  </div>
+
+  <div class="controls-row">
+    <div class="viz-seg" role="group" aria-label="Network topology">
+      <button type="button" data-arch="resnet" aria-pressed="true">ResNet</button>
+      <button type="button" data-arch="plain" aria-pressed="false">Plain</button>
+    </div>
+
+    <div class="ctl-group">
+      <span class="ctl-label">Blocks</span>
+      <div class="viz-seg" role="group" aria-label="Block count L">
+        <button type="button" data-l="6" aria-pressed="false">L = 6</button>
+        <button type="button" data-l="8" aria-pressed="true">L = 8</button>
+        <button type="button" data-l="12" aria-pressed="false">L = 12</button>
+      </div>
+    </div>
+
+    <button type="button" class="restore-btn is-hidden" data-restore>Restore blocks</button>
+  </div>
+
+  <p class="panel-cap" data-cap-trellis>Click any block to lesion (delete) it at test time</p>
+  <canvas data-trellis-cv role="img" aria-label="Unrolled skip and residual branch trellis"></canvas>
+
+  <div class="plot-legend" aria-hidden="true">
+    <span class="leg-item"><i class="bar-swatch"></i><span data-leg-bar></span></span>
+    <span class="leg-item"><i class="line-swatch"></i><span data-leg-line></span></span>
+  </div>
+  <canvas data-hist-cv role="img" aria-label="Binomial path count and gradient contribution across effective depth k"></canvas>
+</figure>
+
+<script>
+  import { fitCanvas, redrawOn, setStatus, theme } from '../../lib/viz';
+
+  const binom = (n: number, k: number): number => {
+    if (k < 0 || k > n) return 0;
+    let res = 1;
+    for (let i = 1; i <= k; i++) res = (res * (n - i + 1)) / i;
+    return Math.round(res);
+  };
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-path-ensemble]')) {
+    const trellisCv = root.querySelector<HTMLCanvasElement>('[data-trellis-cv]')!;
+    const histCv = root.querySelector<HTMLCanvasElement>('[data-hist-cv]')!;
+    const pathsPill = root.querySelector<HTMLElement>('[data-paths-pill]')!;
+    const restoreBtn = root.querySelector<HTMLButtonElement>('[data-restore]')!;
+
+    setStatus(root.querySelector<HTMLElement>('[data-leg-bar]')!, 'path count $\\binom{L}{k}$');
+    setStatus(root.querySelector<HTMLElement>('[data-leg-line]')!, 'gradient share by depth $k$');
+
+    let arch: 'resnet' | 'plain' = 'resnet';
+    let L = 8;
+    let lesioned = new Set<number>();
+    let hoverK: number | null = null;
+
+    // Store hit boxes of blocks on trellis canvas so clicking toggles lesion
+    let blockBoxes: { idx: number; x0: number; x1: number; y0: number; y1: number }[] = [];
+    let barBoxes: { k: number; x0: number; x1: number }[] = [];
+
+    const draw = () => {
+      const t = theme();
+      const coral = '#e05a47';
+      const violet = '#9b7fd1';
+
+      const liveIndices: number[] = [];
+      for (let i = 0; i < L; i++) if (!lesioned.has(i)) liveIndices.push(i);
+      const Llive = liveIndices.length;
+      const anyLesion = lesioned.size > 0;
+      restoreBtn.classList.toggle('is-hidden', !anyLesion);
+      restoreBtn.tabIndex = anyLesion ? 0 : -1;
+
+      const totalNominal = arch === 'resnet' ? Math.pow(2, L) : 1;
+      const totalSurviving =
+        arch === 'resnet' ? Math.pow(2, Llive) : anyLesion ? 0 : 1;
+      const pct = Math.round((totalSurviving / totalNominal) * 100);
+
+      setStatus(
+        pathsPill,
+        arch === 'resnet'
+          ? `Intact paths: $${totalSurviving.toLocaleString()} / ${totalNominal.toLocaleString()}$ ($${pct}\\%$)`
+          : `Intact paths: $${totalSurviving} / 1$ ($${pct}\\%$)`,
+      );
+
+      // Determine sample highlighted branches if hoverK is active
+      const sampleBranches = new Set<number>();
+      const validHover =
+        hoverK !== null &&
+        ((arch === 'resnet' && hoverK <= Llive) ||
+          (arch === 'plain' && !anyLesion && hoverK === L));
+      if (validHover && hoverK !== null) {
+        // Spread k chosen branches evenly across liveIndices so the highlighted path is easy to read
+        for (let j = 0; j < hoverK; j++) {
+          const pick = liveIndices[Math.floor(((j + 0.5) * Llive) / hoverK)];
+          sampleBranches.add(pick);
+        }
+      }
+
+      // 1. Top Trellis Canvas
+      {
+        const H = 122;
+        const { ctx, width } = fitCanvas(trellisCv, H);
+        const padL = 34;
+        const padR = 34;
+        const spanW = Math.max(180, width - padL - padR);
+        const stepW = spanW / L;
+        const skipY = 36;
+        const branchY = 86;
+
+        blockBoxes = [];
+
+        // Find first severed block for plain chain
+        let firstSever = L;
+        for (let i = 0; i < L; i++) {
+          if (lesioned.has(i)) {
+            firstSever = i;
+            break;
+          }
+        }
+
+        for (let i = 0; i < L; i++) {
+          const x0 = padL + i * stepW;
+          const x1 = padL + (i + 1) * stepW;
+          const xm = (x0 + x1) / 2;
+          const isDead = lesioned.has(i);
+          const plainUpstreamAlive = i < firstSever;
+
+          blockBoxes.push({ idx: i, x0: x0 + 2, x1: x1 - 2, y0: 12, y1: H - 10 });
+
+          // Top Skip Segment (ResNet only)
+          if (arch === 'resnet') {
+            const onSample = validHover && !sampleBranches.has(i);
+            ctx.strokeStyle = onSample ? t.accent : t.accent;
+            ctx.globalAlpha = validHover ? (onSample ? 1 : 0.25) : 0.85;
+            ctx.lineWidth = onSample ? 2.8 : 2.1;
+            ctx.beginPath();
+            ctx.moveTo(x0, skipY);
+            ctx.lineTo(x1, skipY);
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+          } else {
+            // Faint absent skip guide in Plain mode
+            ctx.save();
+            ctx.strokeStyle = t.line;
+            ctx.globalAlpha = 0.4;
+            ctx.setLineDash([2, 4]);
+            ctx.beginPath();
+            ctx.moveTo(x0, skipY);
+            ctx.lineTo(x1, skipY);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Curved Branch Segment F_{i+1}
+          const onSampleBranch =
+            validHover && (arch === 'plain' ? !anyLesion : sampleBranches.has(i));
+          ctx.save();
+          if (isDead) {
+            ctx.strokeStyle = coral;
+            ctx.setLineDash([4, 3]);
+            ctx.lineWidth = 1.6;
+            ctx.globalAlpha = 0.75;
+          } else if (arch === 'plain' && !plainUpstreamAlive) {
+            ctx.strokeStyle = t.muted;
+            ctx.globalAlpha = 0.22;
+            ctx.lineWidth = 1.5;
+          } else {
+            ctx.strokeStyle = onSampleBranch ? t.accent : violet;
+            ctx.globalAlpha = validHover ? (onSampleBranch ? 1 : 0.22) : 0.85;
+            ctx.lineWidth = onSampleBranch ? 2.8 : 1.9;
+          }
+
+          ctx.beginPath();
+          const startY = arch === 'resnet' ? skipY : 58;
+          ctx.moveTo(x0, startY);
+          ctx.quadraticCurveTo(xm, branchY + (arch === 'resnet' ? 14 : 0), x1, startY);
+          ctx.stroke();
+          ctx.restore();
+
+          // Branch pill badge F_{i+1}
+          const pillW = Math.min(34, stepW * 0.72);
+          const pillH = 20;
+          const pillY = arch === 'resnet' ? 68 : 62;
+          ctx.fillStyle = isDead
+            ? 'rgba(224, 90, 71, 0.16)'
+            : onSampleBranch
+              ? 'rgba(45, 212, 191, 0.20)'
+              : t.surface;
+          ctx.strokeStyle = isDead ? coral : onSampleBranch ? t.accent : violet;
+          ctx.lineWidth = isDead || onSampleBranch ? 1.6 : 1.2;
+          ctx.beginPath();
+          ctx.roundRect(xm - pillW / 2, pillY - pillH / 2, pillW, pillH, 4);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.font = `10px ${t.mono}`;
+          ctx.fillStyle = isDead ? coral : t.fg;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(isDead ? '×' : `F${i + 1}`, xm, pillY + 0.5);
+        }
+
+        // Stream junction nodes x_0 .. x_L
+        const nodeY = arch === 'resnet' ? skipY : 58;
+        for (let i = 0; i <= L; i++) {
+          const x = padL + i * stepW;
+          const alive = arch === 'resnet' || i <= firstSever;
+          ctx.fillStyle = alive ? t.accent : coral;
+          ctx.beginPath();
+          ctx.arc(x, nodeY, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // End labels x_0 and x_L + skip rail label
+        ctx.font = `10.5px ${t.mono}`;
+        ctx.fillStyle = t.muted;
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'right';
+        ctx.fillText('x₀', padL - 8, nodeY);
+        ctx.textAlign = 'left';
+        ctx.fillText(`x_${L}`, padL + spanW + 7, nodeY);
+
+        if (arch === 'resnet') {
+          ctx.font = `9.5px ${t.mono}`;
+          ctx.fillStyle = t.accent;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText('identity skip rail (+0 branches)', padL + spanW / 2, skipY - 8);
+        } else {
+          ctx.font = `9.5px ${t.mono}`;
+          ctx.fillStyle = coral;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText('no skip bypass — single serial chain', padL + spanW / 2, 26);
+        }
+      }
+
+      // 2. Bottom Histogram Canvas: Path Count C(L_live, k) & Gradient Share
+      {
+        const H = 166;
+        const { ctx, width } = fitCanvas(histCv, H);
+        const padL = 44;
+        const padR = 38;
+        const padT = 18;
+        const padB = 30;
+        const pW = Math.max(140, width - padL - padR);
+        const pH = H - padT - padB;
+
+        const counts: number[] = [];
+        const gradWeights: number[] = [];
+        const gammaBranch = 0.45; // empirical per-branch Jacobian norm < 1
+        let maxCount = 1;
+        let sumGrad = 0;
+
+        for (let k = 0; k <= L; k++) {
+          const c =
+            arch === 'resnet'
+              ? binom(Llive, k)
+              : !anyLesion && k === L
+                ? 1
+                : 0;
+          counts.push(c);
+          if (c > maxCount) maxCount = c;
+          const gw = c * Math.pow(gammaBranch, k);
+          gradWeights.push(gw);
+          sumGrad += gw;
+        }
+        const gradShares = gradWeights.map((g) => (sumGrad > 0 ? g / sumGrad : 0));
+        const maxShare = Math.max(0.25, ...gradShares);
+
+        // Baseline & horizontal grid
+        ctx.strokeStyle = t.line;
+        ctx.lineWidth = 1;
+        for (const frac of [0, 0.5, 1]) {
+          const py = Math.round(padT + (1 - frac) * pH) + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(padL, py);
+          ctx.lineTo(padL + pW, py);
+          ctx.stroke();
+        }
+
+        // Left Y-axis ticks (path count)
+        ctx.font = `10px ${t.mono}`;
+        ctx.fillStyle = t.muted;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('0', padL - 6, padT + pH);
+        ctx.fillText(String(maxCount), padL - 6, padT);
+
+        // Right Y-axis ticks (gradient share %)
+        ctx.textAlign = 'left';
+        ctx.fillStyle = t.accent;
+        ctx.fillText('0%', padL + pW + 6, padT + pH);
+        ctx.fillText(`${Math.round(maxShare * 100)}%`, padL + pW + 6, padT);
+
+        const slotW = pW / (L + 1);
+        const barW = Math.min(28, slotW * 0.62);
+        barBoxes = [];
+
+        // Bars: C(L_live, k)
+        for (let k = 0; k <= L; k++) {
+          const cx = padL + (k + 0.5) * slotW;
+          barBoxes.push({ k, x0: cx - slotW / 2, x1: cx + slotW / 2 });
+          const bh = (counts[k] / maxCount) * pH;
+          const isHov = hoverK === k;
+
+          ctx.fillStyle = violet;
+          ctx.globalAlpha = isHov ? 0.62 : 0.34;
+          ctx.beginPath();
+          ctx.roundRect(cx - barW / 2, padT + pH - bh, barW, bh, [3, 3, 0, 0]);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+
+          if (counts[k] > 0 && (L <= 8 || k % 2 === 0 || isHov)) {
+            ctx.font = `9.5px ${t.mono}`;
+            ctx.fillStyle = isHov ? t.fg : t.muted;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(String(counts[k]), cx, padT + pH - bh - 3);
+          }
+
+          // X-axis k label
+          ctx.font = `10px ${t.mono}`;
+          ctx.fillStyle = isHov ? t.fg : t.muted;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillText(k === 0 ? 'k=0' : String(k), cx, padT + pH + 7);
+        }
+
+        // Gradient share curve
+        if (sumGrad > 0) {
+          ctx.strokeStyle = t.accent;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          for (let k = 0; k <= L; k++) {
+            const cx = padL + (k + 0.5) * slotW;
+            const py = padT + (1 - gradShares[k] / maxShare) * pH;
+            k === 0 ? ctx.moveTo(cx, py) : ctx.lineTo(cx, py);
+          }
+          ctx.stroke();
+
+          for (let k = 0; k <= L; k++) {
+            const cx = padL + (k + 0.5) * slotW;
+            const py = padT + (1 - gradShares[k] / maxShare) * pH;
+            ctx.fillStyle = t.accent;
+            ctx.beginPath();
+            ctx.arc(cx, py, hoverK === k ? 4.2 : 2.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+    };
+
+    trellisCv.style.cursor = 'pointer';
+    trellisCv.addEventListener('click', (e) => {
+      const rect = trellisCv.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      for (const b of blockBoxes) {
+        if (mx >= b.x0 && mx <= b.x1 && my >= b.y0 && my <= b.y1) {
+          if (lesioned.has(b.idx)) lesioned.delete(b.idx);
+          else lesioned.add(b.idx);
+          draw();
+          break;
+        }
+      }
+    });
+
+    histCv.style.cursor = 'pointer';
+    histCv.addEventListener('mousemove', (e) => {
+      const rect = histCv.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      let found: number | null = null;
+      for (const b of barBoxes) {
+        if (mx >= b.x0 && mx <= b.x1) {
+          found = b.k;
+          break;
+        }
+      }
+      if (found !== hoverK) {
+        hoverK = found;
+        draw();
+      }
+    });
+    histCv.addEventListener('mouseleave', () => {
+      if (hoverK !== null) {
+        hoverK = null;
+        draw();
+      }
+    });
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-arch]')) {
+      b.addEventListener('click', () => {
+        arch = b.dataset.arch as 'resnet' | 'plain';
+        root
+          .querySelectorAll('[data-arch]')
+          .forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        draw();
+      });
+    }
+
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-l]')) {
+      b.addEventListener('click', () => {
+        L = Number(b.dataset.l);
+        lesioned = new Set([...lesioned].filter((idx) => idx < L));
+        root
+          .querySelectorAll('[data-l]')
+          .forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+        draw();
+      });
+    }
+
+    restoreBtn.addEventListener('click', () => {
+      lesioned.clear();
+      draw();
+    });
+
+    draw();
+    redrawOn(trellisCv, draw);
+  }
+</script>
+
+<style>
+  .path-ensemble {
+    margin: 2.5rem 0;
+    padding: 1.2rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 0.95rem;
+  }
+  .paths-pill {
+    font-family: var(--mono);
+    font-size: 0.77rem;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem 0.65rem;
+    margin-bottom: 0.85rem;
+  }
+  .controls-row .viz-seg button {
+    padding: 0.26rem 0.55rem;
+    font-size: 0.75rem;
+  }
+  .ctl-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.73rem;
+    color: var(--muted);
+  }
+  .restore-btn {
+    margin-left: auto;
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.74rem;
+    padding: 0.26rem 0.58rem;
+    white-space: nowrap;
+  }
+  .restore-btn.is-hidden {
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .restore-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .panel-cap {
+    margin: 0 0 0.25rem;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  .plot-legend {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.4rem 1.25rem;
+    margin: 0.65rem 0 0.25rem;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+  }
+  .bar-swatch {
+    display: inline-block;
+    width: 11px;
+    height: 9px;
+    border-radius: 2px;
+    background: rgba(155, 127, 209, 0.55);
+  }
+  .line-swatch {
+    display: inline-block;
+    width: 14px;
+    height: 0;
+    border-top: 2.3px solid #0d9488;
+  }
+  @media (prefers-color-scheme: dark) {
+    .line-swatch {
+      border-top-color: #2dd4bf;
+    }
+  }
+  canvas {
+    display: block;
+    width: 100%;
+  }
+  @media (max-width: 420px) {
+    .restore-btn {
+      margin-left: 0;
+    }
+  }
+</style>

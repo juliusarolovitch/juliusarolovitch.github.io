@@ -1,0 +1,339 @@
+<figure class="plain-id-explorer" data-plain-id-explorer>
+  <div class="figure-heading">
+    <span>Passing a Signed Feature Through Two Layers + ReLU</span>
+    <span class="mse-pill" data-mse-pill></span>
+  </div>
+
+  <div class="controls-row">
+    <div class="viz-seg" role="group" aria-label="Weight configuration">
+      <button type="button" data-mode="single" aria-pressed="true">1. Single channel</button>
+      <button type="button" data-mode="split" aria-pressed="false">2. Two-channel ± split</button>
+      <button type="button" data-mode="zero" aria-pressed="false">3. Zero weights (W = 0)</button>
+      <button type="button" data-mode="random" aria-pressed="false">4. Random init</button>
+    </div>
+  </div>
+
+  <div class="panels-grid">
+    <div class="cv-col">
+      <p class="panel-cap" data-cap-in></p>
+      <canvas data-cv-in role="img" aria-label="Signed input feature wave x with positive peaks and negative troughs"></canvas>
+    </div>
+    <div class="cv-col">
+      <p class="panel-cap" data-cap-hid></p>
+      <canvas data-cv-hid role="img" aria-label="Hidden channel activations after ReLU"></canvas>
+    </div>
+    <div class="cv-col">
+      <p class="panel-cap" data-cap-out></p>
+      <canvas data-cv-out role="img" aria-label="Second-layer output compared against original input x"></canvas>
+    </div>
+  </div>
+</figure>
+
+<script>
+  import { fitCanvas, redrawOn, setStatus, theme } from '../../lib/viz';
+
+  type Mode = 'single' | 'split' | 'zero' | 'random';
+
+  // Sample a smooth centered 1D spatial slice x(t) with both positive and negative values
+  const N = 120;
+  const xs: number[] = [];
+  for (let i = 0; i < N; i++) {
+    const u = i / (N - 1);
+    xs.push(0.82 * Math.sin(2 * Math.PI * u) + 0.34 * Math.sin(4 * Math.PI * u + 0.45));
+  }
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-plain-id-explorer]')) {
+    const cvIn = root.querySelector<HTMLCanvasElement>('[data-cv-in]')!;
+    const cvHid = root.querySelector<HTMLCanvasElement>('[data-cv-hid]')!;
+    const cvOut = root.querySelector<HTMLCanvasElement>('[data-cv-out]')!;
+    const msePill = root.querySelector<HTMLElement>('[data-mse-pill]')!;
+    const capIn = root.querySelector<HTMLElement>('[data-cap-in]')!;
+    const capHid = root.querySelector<HTMLElement>('[data-cap-hid]')!;
+    const capOut = root.querySelector<HTMLElement>('[data-cap-out]')!;
+
+    setStatus(capIn, '1. Input feature $z$');
+    setStatus(capHid, '2. Hidden $h = \\operatorname{ReLU}(W_1 z)$');
+    setStatus(capOut, '3. Output $W_2 h$ vs. target $z$');
+
+    let mode: Mode = 'single';
+
+    const drawAxes = (
+      ctx: CanvasRenderingContext2D,
+      w: number,
+      h: number,
+      t: ReturnType<typeof theme>,
+    ) => {
+      const padL = 28;
+      const padR = 10;
+      const padT = 14;
+      const padB = 18;
+      const pW = Math.max(60, w - padL - padR);
+      const pH = h - padT - padB;
+      const yMin = -1.25;
+      const yMax = 1.25;
+      const xPx = (i: number) => padL + (i / (N - 1)) * pW;
+      const yPx = (v: number) =>
+        padT + ((yMax - Math.max(yMin, Math.min(yMax, v))) / (yMax - yMin)) * pH;
+
+      const zY = Math.round(yPx(0)) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = t.line;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, zY);
+      ctx.lineTo(padL + pW, zY);
+      ctx.stroke();
+
+      ctx.font = `9.5px ${t.mono}`;
+      ctx.fillStyle = t.muted;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('+1', padL - 5, yPx(1));
+      ctx.fillText('0', padL - 5, yPx(0));
+      ctx.fillText('-1', padL - 5, yPx(-1));
+      ctx.restore();
+
+      return { padL, pW, xPx, yPx, zY };
+    };
+
+    const strokeCurve = (
+      ctx: CanvasRenderingContext2D,
+      vals: number[],
+      xPx: (i: number) => number,
+      yPx: (v: number) => number,
+      color: string,
+      width = 2.1,
+      dash: number[] = [],
+    ) => {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      vals.forEach((v, i) => {
+        if (i === 0) ctx.moveTo(xPx(i), yPx(v));
+        else ctx.lineTo(xPx(i), yPx(v));
+      });
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    const draw = () => {
+      const t = theme();
+      const coral = '#e05a47';
+      const purple = '#9b7fd1';
+      const H = 166;
+
+      // Compute hidden channels and output for active mode
+      let h1: number[] = [];
+      let h2: number[] | null = null;
+      let yOut: number[] = [];
+
+      if (mode === 'single') {
+        h1 = xs.map((z) => Math.max(0, z));
+        yOut = h1.map((v) => v);
+      } else if (mode === 'split') {
+        h1 = xs.map((z) => Math.max(0, z));
+        h2 = xs.map((z) => Math.max(0, -z));
+        yOut = xs.map((_, i) => h1[i] - h2![i]);
+      } else if (mode === 'zero') {
+        h1 = xs.map(() => 0);
+        yOut = xs.map(() => 0);
+      } else {
+        // Fixed Kaiming-like random 2-channel weights so output is visibly scrambled
+        h1 = xs.map((z) => Math.max(0, -0.95 * z + 0.18));
+        h2 = xs.map((z) => Math.max(0, 0.72 * z - 0.22));
+        yOut = xs.map((_, i) => 0.68 * h1[i] + 0.55 * h2![i]);
+      }
+
+      const mse = xs.reduce((acc, z, i) => acc + (yOut[i] - z) ** 2, 0) / N;
+      msePill.textContent =
+        mse < 1e-4 ? 'MSE = 0.000 (exact relay)' : `MSE vs. input = ${mse.toFixed(3)}`;
+      msePill.style.color = mse < 1e-4 ? t.accent : coral;
+
+      // --- Panel 1: Input z ---
+      {
+        const { ctx, width } = fitCanvas(cvIn, H);
+        const { xPx, yPx, zY } = drawAxes(ctx, width, H, t);
+
+        // Positive lobes shaded teal, negative troughs shaded coral
+        ctx.save();
+        ctx.fillStyle = t.accent;
+        ctx.globalAlpha = 0.16;
+        ctx.beginPath();
+        ctx.moveTo(xPx(0), zY);
+        xs.forEach((z, i) => ctx.lineTo(xPx(i), yPx(Math.max(0, z))));
+        ctx.lineTo(xPx(N - 1), zY);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = coral;
+        ctx.globalAlpha = 0.16;
+        ctx.beginPath();
+        ctx.moveTo(xPx(0), zY);
+        xs.forEach((z, i) => ctx.lineTo(xPx(i), yPx(Math.min(0, z))));
+        ctx.lineTo(xPx(N - 1), zY);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        strokeCurve(ctx, xs, xPx, yPx, t.fg, 2.1);
+      }
+
+      // --- Panel 2: Hidden h after ReLU ---
+      {
+        const { ctx, width } = fitCanvas(cvHid, H);
+        const { padL, pW, xPx, yPx, zY } = drawAxes(ctx, width, H, t);
+
+        // Shade ReLU clipped negative zone (< 0)
+        ctx.fillStyle = 'rgba(224, 90, 71, 0.07)';
+        ctx.fillRect(padL, zY, pW, H - 18 - zY);
+        ctx.font = `9.5px ${t.mono}`;
+        ctx.fillStyle = coral;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText('clipped (<0)', padL + 4, H - 20);
+
+        if (mode === 'single') {
+          // Dashed ghost of clipped negative troughs
+          strokeCurve(
+            ctx,
+            xs.map((z) => Math.min(0, z)),
+            xPx,
+            yPx,
+            coral,
+            1.4,
+            [3, 3],
+          );
+          strokeCurve(ctx, h1, xPx, yPx, t.accent, 2.2);
+        } else if (mode === 'split') {
+          strokeCurve(ctx, h1, xPx, yPx, t.accent, 2.2);
+          strokeCurve(ctx, h2!, xPx, yPx, purple, 2.2);
+
+          ctx.font = `9.5px ${t.mono}`;
+          ctx.textBaseline = 'top';
+          ctx.textAlign = 'left';
+          ctx.fillStyle = t.accent;
+          ctx.fillText('h₊ = ReLU(+z)', padL + 4, 14);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = purple;
+          ctx.fillText('h₋ = ReLU(-z)', padL + pW - 2, 14);
+        } else if (mode === 'zero') {
+          strokeCurve(ctx, h1, xPx, yPx, coral, 2.2);
+        } else {
+          strokeCurve(ctx, h1, xPx, yPx, t.accent, 2.0);
+          strokeCurve(ctx, h2!, xPx, yPx, purple, 2.0);
+        }
+      }
+
+      // --- Panel 3: Output W2 h vs target z ---
+      {
+        const { ctx, width } = fitCanvas(cvOut, H);
+        const { padL, pW, xPx, yPx } = drawAxes(ctx, width, H, t);
+
+        // Error gap shading between target z and output yOut
+        if (mse > 1e-4) {
+          ctx.save();
+          ctx.fillStyle = coral;
+          ctx.globalAlpha = 0.14;
+          ctx.beginPath();
+          xs.forEach((z, i) => {
+            if (i === 0) ctx.moveTo(xPx(i), yPx(z));
+            else ctx.lineTo(xPx(i), yPx(z));
+          });
+          for (let i = N - 1; i >= 0; i--) {
+            ctx.lineTo(xPx(i), yPx(yOut[i]));
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Dashed target z
+        strokeCurve(ctx, xs, xPx, yPx, t.muted, 1.5, [4, 3]);
+        // Actual output yOut
+        strokeCurve(ctx, yOut, xPx, yPx, mse < 1e-4 ? t.accent : coral, 2.3);
+
+        ctx.font = `9.5px ${t.mono}`;
+        ctx.textBaseline = 'top';
+        ctx.textAlign = 'right';
+        ctx.fillStyle = t.muted;
+        ctx.fillText('dashed: target z', padL + pW - 2, 14);
+      }
+    };
+
+    for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
+      btn.addEventListener('click', () => {
+        mode = btn.dataset.mode as Mode;
+        root
+          .querySelectorAll('[data-mode]')
+          .forEach((el) => el.setAttribute('aria-pressed', String(el === btn)));
+        draw();
+      });
+    }
+
+    draw();
+    redrawOn(cvIn, draw);
+  }
+</script>
+
+<style>
+  .plain-id-explorer {
+    margin: 2.3rem 0;
+    padding: 1.2rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 0.9rem;
+  }
+  .mse-pill {
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.95rem;
+  }
+  .panels-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.9rem;
+  }
+  .cv-col {
+    min-width: 0;
+  }
+  .panel-cap {
+    margin: 0 0 0.35rem;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--bg);
+  }
+  @media (max-width: 720px) {
+    .panels-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

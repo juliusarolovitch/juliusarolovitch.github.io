@@ -1,0 +1,662 @@
+---
+title: Deep Residual Networks (ResNet)
+updated: 2026-11-29
+hidden: false
+order: 6
+presentation: illustrated
+---
+
+import KaimingVarianceExplorer from '../../../components/vision/KaimingVarianceExplorer.astro';
+import BatchNormExplorer from '../../../components/vision/BatchNormExplorer.astro';
+import DegradationPlayground from '../../../components/vision/DegradationPlayground.astro';
+import PlainIdentityExplorer from '../../../components/vision/PlainIdentityExplorer.astro';
+import ResNetStepper from '../../../components/vision/ResNetStepper.astro';
+import GradientHighway from '../../../components/vision/GradientHighway.astro';
+import ResidualStreamExplorer from '../../../components/vision/ResidualStreamExplorer.astro';
+import PathEnsembleExplorer from '../../../components/vision/PathEnsembleExplorer.astro';
+import ProjectionShortcutExplorer from '../../../components/vision/ProjectionShortcutExplorer.astro';
+import ResNetArchitectureExplorer from '../../../components/vision/ResNetArchitectureExplorer.astro';
+
+## Introduction
+
+Suppose you have already trained a 20-layer [convolutional neural
+network](/notes/reinforcement-learning/convolutional-neural-networks/) to solid accuracy on a set of
+training photographs, and someone hands you 36 extra convolutional layers to stack on top of it,
+creating a 56-layer network. At worst, how badly could the 56-layer network perform on the exact
+same training set?
+
+In principle, its training error should be no worse than the 20-layer model's. There is an explicit
+weight setting that guarantees it: let the first 20 layers copy the weights of the trained shallower
+network, and let each of the 36 added layers compute the *identity mapping* $y = x$, meaning a layer
+that simply returns its input unchanged. Because the 56-layer family of functions contains every
+function the 20-layer network can express plus many more, the deeper model has strictly greater
+representational capacity.
+
+When He and colleagues tested deeper plain networks in 2015, the opposite happened. On CIFAR-10, a
+standard image-classification benchmark, a 56-layer network had higher training error than a
+20-layer network. They observed the same pattern on the larger ImageNet benchmark with 34-layer and
+18-layer networks.
+
+The surprising part was that the deeper networks performed worse on the examples they were trained
+on. That optimization failure—and their remarkably simple fix, $y = \mathcal{F}(x) + x$—produced
+*ResNet*, unlocking networks hundreds of layers deep and introducing the residual stream that
+underpins modern transformers.
+
+## The Degradation Problem
+
+He et al. called this reversal the *degradation problem* where, past roughly 20 layers, stacking
+more plain convolutional layers makes both training error and test error worse. Let's take a look at
+two logical explanations and explain why they don't explain the pattern.
+
+First, the degradation is not explained by overfitting. Overfitting happens when an overly
+expressive model memorizes quirks of the training images—driving training error close to zero while
+error on unseen test images climbs. Here, deeper networks had higher error on the training set
+itself. Good weight settings provably existed inside the 56-layer parameter space, yet gradient
+descent could not find them.
+
+Second, the degradation is not explained by vanishing or exploding signals. In the early 2010s,
+poorly scaled random weights repeatedly amplified or shrank intermediate values from layer to layer
+during the forward pass—and did the same to gradients during backpropagation—driving numbers toward
+infinity or zero before training could even begin. By 2015, however, *Kaiming initialization* and
+*Batch Normalization* had already stabilized signal scale across layers, and He et al.'s failing
+56-layer plain network used both of them.
+
+Because every modern ResNet still relies on those two stabilization layers, let's introduce both of
+them before going on.
+
+### Kaiming Initialization
+
+Let's consider a single scalar output entry $y$ computed by a convolutional filter sliding over an
+input volume:
+
+$$
+y = \sum_{i=1}^{n_{\mathrm{in}}} w_i x_i.
+$$
+
+Here $n_{\mathrm{in}} = C_{\mathrm{in}}\,k_h\,k_w$ is called the layer's *fan-in*: the count of
+input numbers multiplied and summed to produce one output pixel. For example, a $3 \times 3$ filter
+reading $64$ input channels sums $n_{\mathrm{in}} = 64 \times 3 \times 3 = 576$ terms. At the start
+of training, we draw each weight $w_i$ independently at random with mean $\mathbb{E}[w_i] = 0$ and
+variance $\operatorname{Var}(w_i) = \mathbb{E}[w_i^2] = \sigma_w^2$. How large should we choose
+$\sigma_w^2$?
+
+Each input $x_i$ comes from passing the previous layer's raw output $z_i$ through a rectified linear
+unit, $x_i = \operatorname{ReLU}(z_i) = \max(0, z_i)$. Suppose the previous layer's raw outputs
+$z_i$ are distributed symmetrically around $0$ with variance
+$\operatorname{Var}(z) = \mathbb{E}[z_i^2]$. What happens to the average squared magnitude
+$\mathbb{E}[x_i^2]$ after $\operatorname{ReLU}$ clips the negative values?
+
+- Half the time, $z_i < 0$, so $\operatorname{ReLU}(z_i) = 0$ and $x_i^2 = 0$.
+- The other half of the time, $z_i > 0$, so $\operatorname{ReLU}(z_i) = z_i$ and $x_i^2 = z_i^2$.
+
+Zeroing out exact half of a symmetric distribution cuts its average squared value in half:
+
+$$
+\mathbb{E}[x_i^2] = \frac{1}{2}\,\mathbb{E}[z_i^2] = \frac{1}{2}\operatorname{Var}(z).
+$$
+
+Now compute the variance of the sum $y = \sum_{i=1}^{n_{\mathrm{in}}} w_i x_i$. Because each $w_i$
+has mean $0$ and is drawn independently of $x_i$ and of the other weights, each product $w_i x_i$
+has mean $\mathbb{E}[w_i]\mathbb{E}[x_i] = 0$ and variance
+$\mathbb{E}[w_i^2 x_i^2] = \mathbb{E}[w_i^2]\mathbb{E}[x_i^2] = \sigma_w^2\,\mathbb{E}[x_i^2]$.
+Adding $n_{\mathrm{in}}$ independent terms adds their variances:
+
+$$
+\operatorname{Var}(y)
+= n_{\mathrm{in}}\,\sigma_w^2\,\mathbb{E}[x_i^2]
+= \frac{1}{2}\,n_{\mathrm{in}}\,\sigma_w^2\,\operatorname{Var}(z).
+$$
+
+Notice what happens across $L$ stacked layers if the multiplier
+$\frac{1}{2} n_{\mathrm{in}} \sigma_w^2$ differs even slightly from $1$: layer $L$'s output variance
+scales as $\bigl(\frac{1}{2} n_{\mathrm{in}} \sigma_w^2\bigr)^L$. If that factor is $0.5$, after
+$30$ layers the signal shrinks by $0.5^{30} \approx 10^{-9}$; if it is $2$, it blows up by
+$2^{30} \approx 10^9$. Setting the multiplier equal to $1$ so variance stays constant from layer to
+layer ($\operatorname{Var}(y) = \operatorname{Var}(z)$) gives *Kaiming initialization* (He et al.,
+early 2015):
+
+$$
+\sigma_w^2 = \frac{2}{n_{\mathrm{in}}} = \frac{2}{C_{\mathrm{in}}\,k_h\,k_w}.
+$$
+
+Running the exact same variance calculation backward for the gradients flowing through transposed
+filters yields the mirror choice $\sigma_w^2 = 2 / n_{\mathrm{out}}$, where
+$n_{\mathrm{out}} = C_{\mathrm{out}}\,k_h\,k_w$ is the layer's *fan-out* (how many output channels
+each $k_h \times k_w$ patch feeds into). Either choice keeps initial forward activations and
+backward gradients well scaled across dozens of layers.
+
+Drag the weight-variance numerator $c$ in $\sigma_w^2 = c / n_{\mathrm{in}}$ below—comparing the
+linear *Xavier* scale $c = 1$ (which ignores $\operatorname{ReLU}$'s $\frac{1}{2}$ clipping) against
+Kaiming's $c = 2$—to see how even a slight per-layer mismatch compounds across $20$ layers:
+
+<KaimingVarianceExplorer />
+
+### Batch Normalization
+
+Kaiming initialization only guarantees healthy variance at training step $0$. Once gradient descent
+starts updating the weights, the distribution of activations coming out of each layer shifts
+continuously, forcing later layers to chase a moving target.
+
+*Batch Normalization* (Ioffe & Szegedy, 2015) fixes this by inserting a standalone normalization
+layer directly into the network—typically right between each convolutional layer and its
+$\operatorname{ReLU}$ activation. Unlike a fixed operation such as pooling or $\operatorname{ReLU}$,
+a BatchNorm layer owns its own learnable parameters (a scale $\gamma_c$ and a shift $\beta_c$ for
+each channel $c$), while leaving the feature volume's spatial and channel dimensions unchanged:
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/batchnorm-layer.svg"
+    alt="A standalone BatchNorm layer placed between a convolutional layer and ReLU, preserving the C by H by W volume shape while applying 2C learnable parameters gamma and beta."
+    loading="lazy"
+  />
+</figure>
+
+To see what this layer computes during a forward pass, recall how neural networks are trained in
+practice. Computing a gradient over all $1.28\text{ million}$ ImageNet photos before taking a single
+step would be glacially slow, whereas updating on a single photo at a time produces erratic, noisy
+steps. Instead, *stochastic gradient descent* (SGD) processes a small group of $B$ images at a
+time—called a *minibatch* (typically $B = 64$ or $256$ images).
+
+Recall that a convolutional filter produces a two-dimensional feature map for each input image. A
+layer with $64$ filters therefore produces $64$ feature maps per image, the output channels.
+
+Suppose we process a minibatch of $8$ images, and each output feature map is $32 \times 32$. The
+layer produces an array of shape
+
+$$
+(B, C, H, W) = (8, 64, 32, 32):
+\qquad
+\text{images, channels, height, width}.
+$$
+
+We write a single value in this array as $x_{b,c,i,j}$ - the activation for image $b$, in channel
+$c$, at row $i$ and column $j$.
+
+Batch Normalization stabilizes each channel $c$ independently by pooling all $M = B \cdot H \cdot W$
+numbers belonging to channel $c$ across every image and pixel in the current minibatch, computing
+their empirical mean $\mu_c$ and variance $\sigma_c^2$:
+
+$$
+\mu_c = \frac{1}{M}\sum_{b,i,j} x_{b,c,i,j},
+\qquad
+\sigma_c^2 = \frac{1}{M}\sum_{b,i,j} (x_{b,c,i,j} - \mu_c)^2.
+$$
+
+It then subtracts the mean and divides by the standard deviation so channel $c$ has mean $0$ and
+variance $1$, before applying the layer's learnable per-channel scale parameter $\gamma_c$
+(initialized to $1$) and shift parameter $\beta_c$ (initialized to $0$)—for $64$ channels, just
+$2 \times 64 = 128$ trainable scalars in total:
+
+$$
+\hat x_{b,c,i,j} = \frac{x_{b,c,i,j} - \mu_c}{\sqrt{\sigma_c^2 + \epsilon}},
+\qquad
+y_{b,c,i,j} = \gamma_c\,\hat x_{b,c,i,j} + \beta_c.
+$$
+
+Two small details in the expressions that are worth noting:
+
+- The constant $\epsilon$ inside the square root (typically $10^{-5}$) is there solely for numerical
+  safety, preventing division by zero if all entries in channel $c$ happen to take the same value.
+- Why introduce learnable $\gamma_c$ and $\beta_c$ right after normalizing? Forcing every channel to
+  strict mean $0$ and unit variance right before $\operatorname{ReLU}$ could limit what a layer can
+  compute—for instance, a channel might genuinely want to stay entirely positive so
+  $\operatorname{ReLU}$ acts linearly. Giving gradient descent two scalar knobs $\gamma_c$ and
+  $\beta_c$ per channel lets the network choose whatever spread and bias reduces the loss while
+  keeping gradients decoupled from how large the upstream weights $W$ grow.
+
+In short, the purpose of Batch Normalization is to stabilize the training signal by decoupling the
+task of picking out features from choosing their scale.
+
+At test time, you often want to classify a single image ($B = 1$) deterministically without its
+prediction depending on what other images happen to share a batch. During training, BatchNorm
+therefore keeps a running exponential average of $\mu_c$ and $\sigma_c^2$, and freezes those stored
+averages when evaluating. One nice side effect: if a convolutional layer is immediately followed by
+BatchNorm, adding a convolutional bias $b_c$ would shift both $x_{b,c,i,j}$ and $\mu_c$ by $+b_c$,
+canceling identically inside $x_{b,c,i,j} - \mu_c$ while $\beta_c$ already provides a learnable
+channel offset. Convolutions right before BatchNorm therefore omit their bias (`bias=False` in
+PyTorch).
+
+Click across channels below to see which slice of the $(B, C, H, W)$ minibatch BatchNorm pools
+together, and drag that channel's $\gamma_c$ and $\beta_c$ to watch how the affine step controls how
+much of the normalized activation survives $\operatorname{ReLU}$:
+
+<BatchNormExplorer />
+
+### Optimization Failure in Plain Networks
+
+Even with Kaiming initialization and normalization in place, deeper plain networks still stall at
+worse training error than shallower ones. You can watch this happen directly in the playground
+below, which runs live gradient descent in your browser on stacks of $2$, $6$, or $12$ two-layer
+ReLU blocks initialized with Kaiming weights:
+
+<DegradationPlayground />
+
+Switch depth from $L = 2$ to $L = 6$ and $L = 12$. At $L = 2$, the plain network fits the target
+curve almost as cleanly as the residual network. By $L = 12$, the plain network has six times as
+many parameters as at $L = 2$, yet its training loss stalls orders of magnitude higher—even when you
+switch the target to the pure identity function $f(x) = x$.
+
+## Residual Learning
+
+Why does a plain stack of convolutional layers struggle so badly to learn even the identity mapping
+$\mathcal{H}(x) = x$?
+
+To see why, look closely at the basic two-layer building block containing a chain of two normalized
+convolutional units (`Conv -> BatchNorm -> ReLU`) from the previous section:
+
+1. *Layer 1* convolves input volume $x$ with $3 \times 3$ filters $W_1$, normalizes each channel
+   with Batch Normalization ($\operatorname{BN}$), and applies $\operatorname{ReLU}$ to produce an
+   intermediate feature volume $h$:
+
+   $$
+   h = \operatorname{ReLU}\bigl(\operatorname{BN}(W_1 \star x)\bigr),
+   $$
+
+   where $\star$ denotes convolution.
+2. *Layer 2* convolves $h$ with a second set of $3 \times 3$ filters $W_2$, normalizes again, and
+   applies $\operatorname{ReLU}$ to produce the block's output $\mathcal{H}(x)$:
+
+   $$
+   \mathcal{H}(x) = \operatorname{ReLU}\bigl(\operatorname{BN}(W_2 \star h)\bigr).
+   $$
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/plain-block.svg"
+    alt="A plain two-layer convolutional block chaining Layer 1 (3x3 conv W1, BatchNorm, ReLU) and Layer 2 (3x3 conv W2, BatchNorm, ReLU) in series with no path around the weight layers."
+    loading="lazy"
+  />
+</figure>
+
+Now suppose earlier layers have already extracted a clean, useful feature map $x$, and the best
+thing this two-layer block could do is leave $x$ untouched ($\mathcal{H}(x) = x$). Even though $W_1$
+and $W_2$ contain thousands of tunable weights, getting a plain block to act like a simple
+passthrough runs into three compounding obstacles:
+
+- *First, $\operatorname{ReLU}$ erases negative values.* Because Batch Normalization centers each
+  channel around $0$ before scaling, roughly half of the numbers entering $\operatorname{ReLU}$ are
+  negative and immediately clipped to $0$ unless the bias learns to propogate values through the
+  ReLU activation. If the first hidden layer does not propogate the signal without any negative
+  values, which are zeroed out, $W_2$ has no way to recover it.
+
+  To preserve both halves of $z$ across $\operatorname{ReLU}$, the two layers have to coordinate an
+  indirect workaround—either $W_1$ must dedicate *two* hidden channels to each signal (storing $+z$
+  in one so $\operatorname{ReLU}(z)$ keeps the positive peaks, and $-z$ in another so
+  $\operatorname{ReLU}(-z)$ flips the negative troughs above zero, which $W_2$ then subtracts via
+  $\operatorname{ReLU}(z) - \operatorname{ReLU}(-z) = z$), or BatchNorm's shift $\beta$ must push
+  the entire channel well above zero before $\operatorname{ReLU}$ applies.
+- *Second, shrinking weights toward zero destroys the signal.* If gradient descent pushes $W_1$ or
+  $W_2$ toward $0$, the convolutions output $0$ - wiping out $x$ rather than letting it pass
+  through.
+- *Third, random initialization starts far from an identity map.* At training step $0$, Kaiming
+  weights $W_1$ and $W_2$ randomly mix channels while $\operatorname{ReLU}$ clips half of every
+  hidden feature map. Chaining $10$ or $20$ plain blocks end to end scrambles $x$ completely at
+  initialization; turning that chain into a clean relay requires gradient descent to align dozens of
+  coupled weight tensors simultaneously using only noisy minibatch gradients.
+
+So, learning to propogate the signal perfectly *isn't impossible*, but is extremely difficult.
+
+Step through all four weight regimes on a centered 1D signal $z$ below to see why single-channel
+copying clips the negative half, how the two-channel $\pm$ split works around $\operatorname{ReLU}$,
+and what zero or random weights do instead:
+
+<PlainIdentityExplorer />
+
+He et al. changed the question the layers are asked to solve. Suppose the ideal transformation a
+block should compute is $\mathcal{H}(x)$. Define the *residual* $\mathcal{F}(x)$ to be the
+difference between that desired output and the input that already arrived at the layer in question:
+
+$$
+\mathcal{F}(x) := \mathcal{H}(x) - x.
+$$
+
+Rearranging adds the input $x$ straight back onto the learned branch output:
+
+$$
+\mathcal{H}(x) = \mathcal{F}(x, \{W_i\}) + x.
+$$
+
+Instead of asking a stack of weight layers to construct the entire output $\mathcal{H}(x)$ from
+scratch, we only task it with learning the residual beyond the output of the previous layer, wiring
+the input $x$ around the weight layers along a *skip connection*. Step through a complete residual
+block below:
+
+<ResNetStepper kind="basic" />
+
+At first glance, adding $+ x$ can feel almost like a sleight of hand: if a linear convolution could
+in principle represent an identity kernel anyway, we have barely changed the family of functions the
+network can express. Why should changing how we write the formula alter what gradient descent finds?
+
+Because gradient descent depends heavily on where weight space is centered. In a plain block,
+driving the weights to zero ($W \to 0$) produces the zero map $\mathcal{H}(x) = 0$, which wipes out
+the signal. In a residual block, driving the branch weights to zero produces $\mathcal{F}(x) = 0$
+and therefore $\mathcal{H}(x) = x$.
+
+- If an extra block in a 56-layer or 152-layer network is unnecessary early in training, shrinking
+  its weights toward zero (which standard weight regularization already encourages) immediately
+  turns the block into a harmless identity wire.
+- When a block *does* help, visual features rarely need to be torn down and rebuilt from zero at
+  every depth; they benefit from small, progressive adjustments. Learning a small perturbation
+  $\mathcal{F}(x)$ around $0$ is vastly easier than re-learning $x$ plus that perturbation.
+
+## Gradient Flow and Skip Connections
+
+The deepest reason skip connections unlock extreme depth shows up as soon as we trace how
+backpropagation sends error signals from the output loss back to early layers.
+
+To see the algebra in its cleanest form, consider a stack of residual blocks where every nonlinear
+operation (BatchNorm and $\operatorname{ReLU}$) lives *inside* the branch $\mathcal{F}_\ell$,
+leaving the skip path as pure addition (the *pre-activation* block introduced in He et al.'s 2016
+follow-up paper):
+
+$$
+x_{\ell + 1} = x_\ell + \mathcal{F}_\ell(x_\ell, W_\ell).
+$$
+
+Substitute this rule into the next block, and then keep unrolling all the way to the final block
+$L$:
+
+$$
+\begin{aligned}
+x_{\ell + 2} &= x_{\ell + 1} + \mathcal{F}_{\ell + 1}(x_{\ell + 1}, W_{\ell + 1})
+  = x_\ell + \mathcal{F}_\ell(x_\ell, W_\ell) + \mathcal{F}_{\ell + 1}(x_{\ell + 1}, W_{\ell + 1}), \\
+&\;\;\vdots \\
+x_L &= x_\ell + \sum_{k=\ell}^{L - 1} \mathcal{F}_k(x_k, W_k).
+\end{aligned}
+$$
+
+Compare that last line to a plain deep network. In a plain network without skip connections, $x_L$
+is a deeply nested composition of every layer from $\ell$ to $L - 1$; in linear form, it behaves
+like a long matrix product $\bigl(\prod_{k=\ell}^{L-1} W_k\bigr) x_\ell$. In a residual network, the
+final representation $x_L$ is the *sum* of any earlier representation $x_\ell$ plus all the residual
+corrections accumulated after it.
+
+Now let us compute how the scalar training loss $\mathcal{L}$ changes when we nudge the early
+feature volume $x_\ell$. Imagine flattening all $N = C \cdot H \cdot W$ numbers of $x_\ell$ (and
+likewise $x_L$) into an $N$-element vector so we can use standard multivariable calculus:
+
+- The derivative $\frac{\partial x_L}{\partial x_\ell}$ is an $N \times N$ table of partial
+  derivatives—called a *Jacobian matrix*—whose $(p, q)$ entry records how much entry $p$ of $x_L$
+  changes per unit nudge to entry $q$ of $x_\ell$.
+- Differentiating $x_\ell$ with respect to itself produces the $N \times N$ *identity matrix* $I$
+  (ones down the main diagonal and zeros everywhere else, because entry $p$ of $x_\ell$ changes at
+  rate $1$ with respect to itself and rate $0$ with respect to every other entry $q \neq p$).
+  Multiplying any vector by $I$ leaves that vector unchanged.
+
+Applying the multivariable chain rule to
+$x_L = x_\ell + \sum_{k=\ell}^{L-1} \mathcal{F}_k(x_k, W_k)$ gives:
+
+$$
+\begin{aligned}
+\frac{\partial \mathcal{L}}{\partial x_\ell}
+&= \frac{\partial \mathcal{L}}{\partial x_L}\,\frac{\partial x_L}{\partial x_\ell}
+= \frac{\partial \mathcal{L}}{\partial x_L}
+\left( I + \frac{\partial}{\partial x_\ell} \sum_{k=\ell}^{L - 1} \mathcal{F}_k(x_k, W_k) \right) \\
+&= \frac{\partial \mathcal{L}}{\partial x_L}
++ \frac{\partial \mathcal{L}}{\partial x_L}\,\frac{\partial}{\partial x_\ell} \sum_{k=\ell}^{L - 1} \mathcal{F}_k(x_k, W_k).
+\end{aligned}
+$$
+
+Look closely at those two additive pieces:
+
+1. The first term, $\frac{\partial \mathcal{L}}{\partial x_L}$, arrives at layer $\ell$ directly
+   from the end of the network without being multiplied by a single intermediate weight matrix.
+   Whether layer $\ell$ sits $5$ blocks before the output or $500$ blocks before the output, it
+   hears the loss gradient at full strength on step $1$ of training.
+2. Even if several intermediate branches $\mathcal{F}_k$ currently have tiny weights or dead
+   $\operatorname{ReLU}$ units so their derivatives $\frac{\partial \mathcal{F}_k}{\partial x_\ell}$
+   are nearly zero, the total gradient at $x_\ell$ does not collapse—it gracefully falls back to
+   $\frac{\partial \mathcal{L}}{\partial x_L}$. For the gradient at $x_\ell$ to cancel to zero, the
+   summed branch Jacobians $\frac{\partial}{\partial x_\ell}\sum \mathcal{F}_k$ would have to align
+   to exact $-I$ simultaneously across an entire minibatch of images, which virtually never occurs.
+
+### Post-Activation vs. Pre-Activation Blocks
+
+In the original 2015 ResNet paper, the final $\operatorname{ReLU}$ of each block was placed *after*
+the skip addition (*post-activation*):
+$x_{\ell + 1} = \operatorname{ReLU}(x_\ell + \mathcal{F}_\ell(x_\ell))$. Because that outer
+$\operatorname{ReLU}$ clips negative values on the combined stream, the skip path is not quite a
+pure identity when entries dip below zero. Up to 100–150 layers, post-activation trains well and
+remains what PyTorch's standard `torchvision.models.resnet18` and `resnet50` implement.
+
+When He et al. pushed depth past $1{,}000$ layers on CIFAR-10 in 2016, however, those repeated
+post-addition $\operatorname{ReLU}$ gates started impeding signal flow again. Moving BatchNorm and
+$\operatorname{ReLU}$ *inside* the branch right before each convolution (*pre-activation*:
+`BN -> ReLU -> Conv -> BN -> ReLU -> Conv`) cleared every obstacle off the skip rail and enabled a
+1,001-layer ResNet to train smoothly and beat shallower versions. Step through the unobstructed
+forward and backward paths below:
+
+<ResNetStepper kind="preact" />
+
+Drag the depth $L$ and per-layer derivative scale $\sigma$ below to compare how quickly a plain
+multiplicative chain $\sigma^L$ decays (or explodes) next to the post-activation and pre-activation
+residual paths:
+
+<GradientHighway />
+
+## The Residual Stream and Path Ensembles
+
+Once a ResNet has been trained, how do its blocks actually process an image? Two landmark follow-up
+studies in 2016–2017 opened the black box and overturned the classical textbook picture of deep
+networks.
+
+In a classical plain CNN, each layer completely replaces the previous representation with a new set
+of features, so layer $10$ speaks an entirely different coordinate language from layer $9$. If you
+delete or zero out a single intermediate layer in a trained plain network like VGG-16 at test time
+(an experiment borrowed from neuroscience called a *lesion study*), downstream layers receive zeros
+or garbled coordinates and classification accuracy immediately drops to random chance.
+
+When Andreas Veit, Michael Wilber, and Serge Belongie ran that exact lesion experiment on a trained
+ResNet in 2016, something surprising happened: deleting almost any single residual block in the
+middle of a trained 110-layer ResNet barely changed test accuracy at all (typically raising error by
+less than $0.5$ percentage points)! Only when $10$ or $20$ blocks were deleted together did error
+climb smoothly and gradually.
+
+Why is a trained ResNet resilient to losing whole layers on the fly? Unrolling the recurrence across
+$L$ blocks reveals two complementary reasons:
+
+1. *A shared representation that blocks refine incrementally.* Because every block adds its output
+   $\mathcal{F}_\ell(x_{\ell - 1})$ directly into the running tensor $x_{\ell - 1}$, all blocks
+   within a stage read from and write into a common coordinate space—what modern interpretability
+   research calls the *residual stream*. Empirically, each trained branch makes a relatively modest
+   vector update ($\|\mathcal{F}_\ell(x_{\ell-1})\| < \|x_{\ell-1}\|$), gradually sharpening edges,
+   suppressing noise, and grouping object parts rather than scrambling channels at every step.
+2. *An implicit collection of $2^L$ paths.* At block $1$, information can either follow the skip
+   wire or pass through $\mathcal{F}_1$; at block $2$, each of those two signals again splits two
+   ways. Across $L$ blocks there are $2^L$ distinct input-to-output paths! By the binomial theorem,
+   the number of paths passing through $k$ nonlinear branches is $\binom{L}{k}$, which concentrates
+   tightly around $k \approx L / 2$. Most gradient flow travels along moderate-length paths of rough
+   depth $10$–$35$ even inside a $100$-block ResNet, and removing one block leaves $2^{L-1}$ intact
+   paths still carrying a coherent feature map to the classifier.
+
+Explore both phenomena directly in the interactive residual stream below. Click through blocks $1$
+to $5$ to inspect the incoming stream $x_{\ell - 1}$, the signed correction
+$\mathcal{F}_\ell(x_{\ell - 1})$ (blue for negative suppression, terracotta for positive
+reinforcement), and the updated state $x_\ell$—then click `Disable block` and toggle between
+`ResNet` and `Plain stack` to run Veit et al.'s lesion experiment yourself:
+
+<ResidualStreamExplorer />
+
+To see the combinatorial side of that resilience, click any block $\mathcal{F}_\ell$ in the unrolled
+trellis below to lesion it—comparing how a plain serial chain loses its single path immediately
+while a ResNet routes $2^{L - 1}$ intact paths around the gap—and hover any path depth $k$ in the
+chart to see how backward gradient flow concentrates along shallower effective paths:
+
+<PathEnsembleExplorer />
+
+## Network Architecture
+
+Scaling $y = \mathcal{F}(x) + x$ from a single toy block to 50-, 101-, and 152-layer models on
+full-resolution photographs requires solving three practical design questions: how to add tensors
+when dimensions change, how to keep wide layers computationally cheap, and how to balance compute
+from early high-resolution layers to late semantic layers.
+
+### Projection Shortcuts
+
+Elementwise addition $x + \mathcal{F}(x)$ is only well defined when $x$ and $\mathcal{F}(x)$ have
+the exact same shape $(C, H, W)$. Within a stage, every $3 \times 3$ convolution uses padding
+$p = 1$, stride $s = 1$, and constant channel count $C$, so shapes match automatically and the skip
+path is a free identity wire with zero parameters.
+
+Periodically, however, a vision backbone needs to shrink spatial resolution so receptive fields grow
+and memory stays bounded, while increasing the number of feature channels so richer object concepts
+can be stored. At the first block of a new stage, ResNet sets stride $s = 2$ in the branch's first
+convolution—halving height and width from $(H, W)$ to $(H/2, W/2)$—while doubling channels from $C$
+to $2C$.
+
+Now the branch outputs shape $(2C, H/2, W/2)$ while the raw input $x$ still has shape $(C, H, W)$.
+To bring $x$ onto the new grid, ResNet places a stride-$2$, $1 \times 1$ convolution
+$W_s \in \mathbb{R}^{2C \times C \times 1 \times 1}$ (followed by BatchNorm) on the shortcut path:
+
+$$
+y = \mathcal{F}(x, \{W_i\}) + \operatorname{BN}(W_s \star_{s=2} x).
+$$
+
+Stepping at stride $2$ samples every second pixel spatially to match $(H/2, W/2)$, while the $2C$
+learned $1 \times 1$ filters linearly project the $C$ old channels into the new $2C$-channel space.
+In a 34-layer ResNet ($16$ residual blocks total), $13$ blocks use zero-parameter identity wires and
+only the $3$ stage-transition blocks need a projection matrix $W_s$.
+
+Hover or click any cell in the summed output $x_{\ell + 1}$ below and toggle between `s = 1` and
+`s = 2` to trace which input pixels feed the $3 \times 3$ residual branch versus the shortcut path:
+
+<ProjectionShortcutExplorer />
+
+### Bottleneck Blocks
+
+ResNet-18 and ResNet-34 use the two-layer $3 \times 3$ block shown earlier (called a *basic block*).
+When scaling to 50, 101, or 152 layers with wide residual streams ($256, 512, 1024$, and $2048$
+channels), running two full-width $3 \times 3$ convolutions in every block would become
+prohibitively expensive.
+
+Recall from the [CNN
+note](/notes/reinforcement-learning/convolutional-neural-networks/#mixing-channels-with-a-1-times-1-convolution)
+that a convolutional layer's parameter count is
+$C_{\mathrm{out}} \times C_{\mathrm{in}} \times k_h \times k_w$: it scales with kernel area ($9$ for
+$3 \times 3$ vs. $1$ for $1 \times 1$) and *quadratically* with channel width when
+$C_{\mathrm{in}} = C_{\mathrm{out}} = C$. Two $3 \times 3$ convolutions on a $256$-channel stream
+require
+
+$$
+2 \times (256 \times 256 \times 3 \times 3) = 1{,}179{,}648 \text{ weights}
+$$
+
+in a single block—and $16\times$ more ($18.9\text{ million}$ weights!) if $C = 1024$.
+
+He et al. replaced the two-layer block in ResNet-50/101/152 with a three-layer *bottleneck block*
+(`1×1 -> 3×3 -> 1×1`) that temporarily squeezes the channel width by $4\times$ before running the
+spatial $3 \times 3$ filter:
+
+1. A $1 \times 1$ convolution squeezes $256$ channels down to $64$ compact channels
+   ($64 \times 256 \times 1 \times 1 = 16{,}384$ weights).
+2. A $3 \times 3$ spatial convolution operates inside that narrow $64$-channel subspace
+   ($64 \times 64 \times 3 \times 3 = 36{,}864$ weights—$16\times$ cheaper than a $3 \times 3$
+   convolution at $256$ channels!).
+3. A second $1 \times 1$ convolution expands $64$ channels back out to $256$ channels
+   ($256 \times 64 \times 1 \times 1 = 16{,}384$ weights) so the branch can be added back onto the
+   $256$-channel skip stream.
+
+Together, those three layers use $16{,}384 + 36{,}864 + 16{,}384 = 69{,}632$ weights—nearly
+$17\times$ fewer than two full-width $3 \times 3$ layers while preserving a wide, high-capacity
+residual stream! Step through the three stages of the bottleneck block below:
+
+<ResNetStepper kind="bottleneck" />
+
+### Four-Stage Pyramid and Compute Scaling
+
+Zooming out to a full ImageNet ResNet ($224 \times 224$ RGB input), running dozens of convolutions
+at full $224 \times 224$ resolution would burn enormous memory and compute on raw pixel
+neighborhoods. ResNet therefore opens with an aggressive *stem*—a $7 \times 7$ convolution at stride
+$2$ ($224 \to 112$) followed by a $3 \times 3$ max-pooling layer at stride $2$
+($112 \to 56$)—immediately shrinking the grid $4\times$ along each axis to $56 \times 56$ with $64$
+channels before the residual stages begin.
+
+From there, four residual stages follow a crisp rule: whenever spatial height $H$ and width $W$ are
+cut in half at a stage boundary, channel width $C$ doubles ($64 \to 128 \to 256 \to 512$ in
+ResNet-18/34, or $256 \to 512 \to 1024 \to 2048$ in bottleneck ResNet-50/101/152):
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/resnet-macro.svg"
+    alt="Four-stage ResNet pyramid halving spatial size and doubling channels at each transition, ending in global average pooling and a linear readout."
+    loading="lazy"
+  />
+</figure>
+
+Why double $C$ every time $H$ and $W$ halve? Look at the compute cost of a convolutional block,
+measured in *multiply-adds*—the count of elementary `sum += x * w` steps (one multiplication plus
+one addition into a running accumulator) executed during a forward pass. For a $3 \times 3$
+convolution with $C$ input and $C$ output channels over an $H \times W$ grid, the number of
+multiply-adds is $H \cdot W \cdot C \cdot C \cdot 9 \propto H\,W\,C^2$. Halving $H$ and $W$ cuts the
+number of spatial pixels by $4$, while doubling $C$ multiplies $C^2$ by $4$:
+
+$$
+\left(\frac{H}{2}\right)\left(\frac{W}{2}\right)(2C)^2
+= \frac{HW}{4} \cdot 4C^2
+= H\,W\,C^2.
+$$
+
+The two factors of $4$ cancel cleanly, meaning a block in Stage 1 ($56 \times 56$, $64$ channels)
+and a block in Stage 4 ($7 \times 7$, $512$ channels) cost the exact same number of floating-point
+operations!
+
+Finally, look at how the network converts the Stage 4 output volume of shape $(512, 7, 7)$ into
+$1{,}000$ category predictions. Earlier architectures like VGG-16 flattened that entire
+$512 \times 7 \times 7 = 25{,}088$-number volume into giant fully connected layers containing over
+$100\text{ million}$ weights ($25{,}088 \times 4{,}096$). ResNet instead applies *global average
+pooling*: for each of the $512$ channels, it simply averages the $7 \times 7 = 49$ spatial numbers
+into a single scalar summary, turning $(512, 7, 7)$ into a compact $512$-element vector with zero
+learnable parameters. One final linear layer (`nn.Linear(512, 1000)`) then computes one raw
+unnormalized score per category (which can be converted into probabilities via softmax if needed).
+Thanks to bottleneck blocks and global average pooling, a 152-layer ResNet requires
+$11.3\text{ billion}$ multiply-adds per image—fewer than a 19-layer VGG network
+($19.6\text{ billion}$)!
+
+Switch across ResNet-18 through ResNet-152 below to inspect constant per-block compute across all
+four stages, see where deeper backbones allocate their block budget, and compare Global Average
+Pooling against a VGG-style flattened readout head:
+
+<ResNetArchitectureExplorer />
+
+### Zero-$\gamma$ Initialization
+
+One practical refinement (popularized by Goyal et al., 2017, for large-batch ImageNet training and
+built into PyTorch via `zero_init_residual=True`) makes startup cleaner still: initialize every
+BatchNorm scale parameter to $\gamma = 1$ as usual *except* the final BatchNorm layer at the end of
+each residual branch, which you initialize to $\gamma = 0$.
+
+At step $0$ of training, multiplying by $\gamma = 0$ makes every residual branch output exact zeros
+($\mathcal{F}_\ell(x_\ell) = 0$), so even a 152-layer network begins life behaving identically to
+its tiny downsampling stem plus exact identity pass-throughs! Crucially, because the first
+convolution inside each branch still has nonzero Kaiming random weights, the final BatchNorm scale
+$\gamma$ and convolution weights receive nonzero gradients on the very first backward pass and
+smoothly turn each block on as needed.
+
+## Conclusion
+
+More than any single convolutional architecture, ResNet's lasting contribution is the skip
+connection itself: passing a shared state $x_\ell$ down an unobstructed path while learned layers
+add incremental updates $x_{\ell + 1} = x_\ell + \mathcal{F}_\ell(x_\ell)$ has been reused directly
+across transformers, diffusion models, and modern state-space architectures. And while large-scale
+vision pretraining has largely shifted toward Vision Transformers and newer convnet variants,
+ResNet-18, ResNet-34, and ResNet-50 remain everyday workhorses in visuomotor robot policies, medical
+and industrial imaging, and real-time edge inference—settings where datasets are modest,
+convolutional inductive biases prevent overfitting, and fast, predictable encoders still matter.
+
+## References
+
+- He, Zhang, Ren, & Sun, [Deep Residual Learning for Image
+  Recognition](https://arxiv.org/abs/1512.03385) (CVPR 2016, arXiv Dec 2015). Introduces the
+  degradation problem, residual blocks, projection shortcuts, and bottleneck architectures up to 152
+  and 1,202 layers.
+- He, Zhang, Ren, & Sun, [Identity Mappings in Deep Residual
+  Networks](https://arxiv.org/abs/1603.05027) (ECCV 2016). Analyzes signal propagation along the
+  skip path and introduces pre-activation residual blocks up to 1,001 layers.
+- He, Zhang, Ren, & Sun, [Delving Deep into Rectifiers: Surpassing Human-Level Performance on
+  ImageNet Classification](https://arxiv.org/abs/1502.01852) (ICCV 2015). Derives
+  variance-preserving Kaiming initialization for ReLU networks.
+- Ioffe & Szegedy, [Batch Normalization: Accelerating Deep Network Training by Reducing Internal
+  Covariate Shift](https://arxiv.org/abs/1502.03167) (ICML 2015).
+- Veit, Wilber, & Belongie, [Residual Networks Behave Like Ensembles of Relatively Shallow
+  Networks](https://arxiv.org/abs/1605.06431) (NeurIPS 2016). Unrolls ResNets into $2^L$ paths of
+  binomial effective depth and demonstrates lesion resilience when deleting individual blocks.

@@ -1,0 +1,103 @@
+\documentclass[border=10pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta}
+\tikzset{
+  stem/.style={draw=gray,fill=gray!10,rounded corners=1.2pt,line width=0.7pt},
+  stg/.style={draw=blue,fill=blue!9,rounded corners=1.2pt,line width=0.7pt},
+  stgdeep/.style={draw=purple,fill=purple!10,rounded corners=1.2pt,line width=0.7pt},
+  vec/.style={draw=green,fill=green!12,rounded corners=2pt,thick},
+  outbox/.style={draw=orange,fill=orange!12,rounded corners=2pt,thick},
+  arr/.style={-{Latex[length=1.9mm]},thick,draw=gray},
+  lbl/.style={font=\scriptsize,align=center},
+  sub/.style={font=\scriptsize,text=gray,align=center}
+}
+
+% Draw a neat 3D stack of #4 slices centered vertically at y=0,
+% starting at left x=#1, slice width #2, slice height #3, style #5.
+\newcommand{\vstack}[5]{
+  \foreach \k in {1,...,#4}{
+    \pgfmathsetmacro{\dx}{(\k - 1)*0.08}
+    \pgfmathsetmacro{\dy}{(#4 - \k)*0.055 - (#4 - 1)*0.0275}
+    \pgfmathsetmacro{\xstart}{#1 + \dx}
+    \pgfmathsetmacro{\ystart}{-#3/2 + \dy}
+    \draw[#5] (\xstart, \ystart) rectangle ++(#2, #3);
+  }
+}
+
+\begin{document}
+\begin{tikzpicture}
+
+% 1. Input RGB: 3 x 224 x 224 (tall, thin 3-slice stack)
+\vstack{0.00}{1.75}{2.25}{3}{stem}
+\node[lbl] at (0.96, 1.62) {Input};
+\node[sub] at (0.96, -1.62) {$3 \times 224^2$};
+
+% Arrow -> Stem + Stage 1
+\draw[arr] (2.06,0) -- (3.08,0);
+\node[sub] at (2.57, 0.38) {stem};
+\node[sub] at (2.57, -0.34) {$\div 4$};
+
+% 2. Stage 1: 64 x 56 x 56
+\vstack{3.20}{1.36}{1.52}{4}{stg}
+\node[lbl] at (4.00, 1.62) {Stage 1};
+\node[sub] at (4.00, -1.62) {$64 \times 56^2$};
+
+% Arrow S1 -> S2
+\draw[arr,draw=blue] (4.94,0) -- (5.86,0);
+\node[sub] at (5.40, 0.36) {$s{=}2$};
+\node[sub] at (5.40, -0.34) {$2{\times}C$};
+
+% 3. Stage 2: 128 x 28 x 28
+\vstack{5.98}{1.04}{1.16}{6}{stg}
+\node[lbl] at (6.70, 1.62) {Stage 2};
+\node[sub] at (6.70, -1.62) {$128 \times 28^2$};
+
+% Arrow S2 -> S3
+\draw[arr,draw=blue] (7.56,0) -- (8.48,0);
+\node[sub] at (8.02, 0.36) {$s{=}2$};
+\node[sub] at (8.02, -0.34) {$2{\times}C$};
+
+% 4. Stage 3: 256 x 14 x 14
+\vstack{8.60}{0.76}{0.86}{8}{stg}
+\node[lbl] at (9.26, 1.62) {Stage 3};
+\node[sub] at (9.26, -1.62) {$256 \times 14^2$};
+
+% Arrow S3 -> S4
+\draw[arr,draw=purple] (10.08,0) -- (11.00,0);
+\node[sub] at (10.54, 0.36) {$s{=}2$};
+\node[sub] at (10.54, -0.34) {$2{\times}C$};
+
+% 5. Stage 4: 512 x 7 x 7 (compact spatial, thick channel stack)
+\vstack{11.12}{0.52}{0.58}{10}{stgdeep}
+\node[lbl] at (11.74, 1.62) {Stage 4};
+\node[sub] at (11.74, -1.62) {$512 \times 7^2$};
+
+% Arrow S4 -> Global Avg Pool
+\draw[arr,draw=green] (12.50,0) -- (13.56,0);
+\node[sub] at (13.03, 0.38) {avg};
+\node[sub] at (13.03, -0.34) {$7{\times}7$};
+
+% 6. 512-d Pooled Vector
+\draw[vec] (13.68,-0.92) rectangle (14.24,0.92);
+\node[lbl] at (13.96, 1.62) {GAP};
+\node[sub] at (13.96, -1.62) {$512$};
+
+% Arrow GAP -> Linear Head
+\draw[arr] (14.36,0) -- (15.26,0);
+\node[sub] at (14.81, 0.34) {FC};
+
+% 7. 1000 Class Logits
+\draw[outbox] (15.38,-1.10) rectangle (15.98,1.10);
+\node[lbl] at (15.68, 1.62) {Logits};
+\node[sub] at (15.68, -1.62) {$1000$};
+
+% Region brackets along bottom
+\draw[thick,draw=blue] (3.20,-2.06) -- (3.20,-2.20) -- (12.36,-2.20) -- (12.36,-2.06);
+\node[sub] at (7.78, -2.52) {Four residual stages};
+
+\draw[thick,draw=green] (13.64,-2.06) -- (13.64,-2.20) -- (16.02,-2.20) -- (16.02,-2.06);
+\node[sub] at (14.83, -2.52) {Readout};
+
+\end{tikzpicture}
+\end{document}

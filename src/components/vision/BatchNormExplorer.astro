@@ -1,0 +1,553 @@
+<figure class="bn-explorer" data-bn-explorer>
+  <div class="figure-heading">
+    <span>Batch Normalization Explorer</span>
+    <span class="pool-pill" data-pool-pill></span>
+  </div>
+
+  <div class="controls-row">
+    <div class="ctl-group">
+      <span class="ctl-label">Channel</span>
+      <div class="viz-seg" role="group" aria-label="Selected channel">
+        <button type="button" data-idx="0" aria-pressed="true" data-idx-btn="0">c = 0</button>
+        <button type="button" data-idx="1" aria-pressed="false" data-idx-btn="1">c = 1</button>
+        <button type="button" data-idx="2" aria-pressed="false" data-idx-btn="2">c = 2</button>
+      </div>
+    </div>
+
+    <div class="ctl-group presets-group">
+      <button type="button" class="chip-btn" data-preset="default">γ=1, β=0</button>
+      <button type="button" class="chip-btn" data-preset="linear">β=+1.5 (all &gt;0)</button>
+      <button type="button" class="chip-btn" data-preset="recover">γ=σ, β=μ (recover x)</button>
+    </div>
+  </div>
+
+  <div class="sliders-row">
+    <label>
+      <span data-lbl-gamma>Scale γ</span>
+      <output data-gamma-out>1.00</output>
+      <input type="range" min="0" max="2.2" step="0.01" value="1.0" data-gamma />
+    </label>
+    <label>
+      <span data-lbl-beta>Shift β</span>
+      <output data-beta-out>+0.00</output>
+      <input type="range" min="-2.0" max="2.0" step="0.01" value="0.0" data-beta />
+    </label>
+  </div>
+
+  <div class="bn-body">
+    <div class="tensor-panel">
+      <p class="panel-cap" data-cap-tensor></p>
+      <div class="batch-rows" data-batch-rows></div>
+    </div>
+
+    <div class="dist-panel">
+      <p class="panel-cap" data-cap-dist></p>
+      <canvas data-dist-cv role="img" aria-label="Pooled channel activations before normalization, standardized, and after learnable scale and shift"></canvas>
+    </div>
+  </div>
+</figure>
+
+<script>
+  import { fitCanvas, redrawOn, setStatus, theme } from '../../lib/viz';
+
+  // Deterministic 4D minibatch tensor x[b][c][p] with B = 3 images, C = 3 channels, HxW = 3x3 (9 pixels -> M = 27 values per channel)
+  const B = 3;
+  const C = 3;
+  const HW = 9; // 3x3 spatial slice for crisp, uncluttered visual cells
+  const CH_MU = [1.45, -1.15, 0.45];
+  const CH_SIG = [1.25, 0.55, 1.65];
+  const IMG_SHIFT = [-0.35, 0.05, 0.4];
+
+  const tensor: number[][][] = [];
+  {
+    let s = 314159;
+    const rnd = () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
+    const gauss = () => {
+      const u1 = Math.max(1e-7, rnd());
+      const u2 = rnd();
+      return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    };
+    for (let b = 0; b < B; b++) {
+      const chs: number[][] = [];
+      for (let c = 0; c < C; c++) {
+        const vals: number[] = [];
+        for (let p = 0; p < HW; p++) {
+          vals.push(CH_MU[c] + IMG_SHIFT[b] + CH_SIG[c] * gauss() * 0.85);
+        }
+        chs.push(vals);
+      }
+      tensor.push(chs);
+    }
+  }
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-bn-explorer]')) {
+    const batchRows = root.querySelector<HTMLElement>('[data-batch-rows]')!;
+    const distCv = root.querySelector<HTMLCanvasElement>('[data-dist-cv]')!;
+    const poolPill = root.querySelector<HTMLElement>('[data-pool-pill]')!;
+    const lblGamma = root.querySelector<HTMLElement>('[data-lbl-gamma]')!;
+    const lblBeta = root.querySelector<HTMLElement>('[data-lbl-beta]')!;
+    const gammaIn = root.querySelector<HTMLInputElement>('[data-gamma]')!;
+    const betaIn = root.querySelector<HTMLInputElement>('[data-beta]')!;
+    const gammaOut = root.querySelector<HTMLOutputElement>('[data-gamma-out]')!;
+    const betaOut = root.querySelector<HTMLOutputElement>('[data-beta-out]')!;
+    const capTensor = root.querySelector<HTMLElement>('[data-cap-tensor]')!;
+    const capDist = root.querySelector<HTMLElement>('[data-cap-dist]')!;
+    const idxBtns = [0, 1, 2].map(
+      (i) => root.querySelector<HTMLButtonElement>(`[data-idx-btn="${i}"]`)!,
+    );
+
+    let sel = 0;
+    const gammas = [1.0, 1.0, 1.0];
+    const betas = [0.0, 0.0, 0.0];
+
+    // Build reusable 3x3 slice DOM grids once
+    const sliceEls: HTMLElement[][] = [];
+    {
+      const hdr = document.createElement('div');
+      hdr.className = 'tensor-hdr';
+      hdr.innerHTML = `<span></span><span>ch 0</span><span>ch 1</span><span>ch 2</span>`;
+      batchRows.appendChild(hdr);
+
+      for (let b = 0; b < B; b++) {
+        const row = document.createElement('div');
+        row.className = 'batch-row';
+        const bLbl = document.createElement('span');
+        bLbl.className = 'b-lbl';
+        bLbl.textContent = `img ${b}`;
+        row.appendChild(bLbl);
+
+        const rowSlices: HTMLElement[] = [];
+        for (let c = 0; c < C; c++) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'slice-grid';
+          btn.setAttribute('aria-label', `Image ${b}, channel ${c}`);
+          for (let p = 0; p < HW; p++) {
+            const cell = document.createElement('span');
+            cell.className = 'px-cell';
+            const v = tensor[b][c][p];
+            const a = Math.min(1, Math.abs(v) / 3.2);
+            cell.style.setProperty(
+              '--px-bg',
+              v >= 0
+                ? `rgba(121, 100, 173, ${(0.12 + 0.42 * a).toFixed(2)})`
+                : `rgba(224, 90, 71, ${(0.12 + 0.42 * a).toFixed(2)})`,
+            );
+            btn.appendChild(cell);
+          }
+          btn.addEventListener('click', () => {
+            sel = c;
+            syncControls();
+            draw();
+          });
+          row.appendChild(btn);
+          rowSlices.push(btn);
+        }
+        batchRows.appendChild(row);
+        sliceEls.push(rowSlices);
+      }
+    }
+
+    const getChannelStats = (c: number) => {
+      const raw: number[] = [];
+      for (let b = 0; b < B; b++) raw.push(...tensor[b][c]);
+      const M = raw.length;
+      const mu = raw.reduce((a, v) => a + v, 0) / M;
+      const variance = raw.reduce((a, v) => a + (v - mu) ** 2, 0) / M;
+      const std = Math.sqrt(variance + 1e-5);
+      return { raw, M, mu, std };
+    };
+
+    const syncControls = () => {
+      idxBtns.forEach((btn, i) => {
+        btn.setAttribute('aria-pressed', String(i === sel));
+      });
+      setStatus(lblGamma, `Scale $\\gamma_${sel}$`);
+      setStatus(lblBeta, `Shift $\\beta_${sel}$`);
+      gammaIn.value = String(gammas[sel]);
+      betaIn.value = String(betas[sel]);
+    };
+
+    const draw = () => {
+      const gamma = gammas[sel];
+      const beta = betas[sel];
+      gammaOut.value = gamma.toFixed(2);
+      betaOut.value = `${beta >= 0 ? '+' : ''}${beta.toFixed(2)}`;
+
+      for (let b = 0; b < B; b++) {
+        for (let c = 0; c < C; c++) {
+          const active = c === sel;
+          sliceEls[b][c].classList.toggle('pooled', active);
+          sliceEls[b][c].classList.toggle('dimmed', !active);
+        }
+      }
+
+      setStatus(
+        capTensor,
+        `Minibatch $(B{=}3, C{=}3, 3{\\times}3)$: pools channel $c=${sel}$`,
+      );
+
+      const { raw, M, mu, std } = getChannelStats(sel);
+      const xHat = raw.map((v) => (v - mu) / std);
+      const y = xHat.map((v) => gamma * v + beta);
+      const activeFrac = Math.round((y.filter((v) => v > 0).length / M) * 100);
+
+      setStatus(
+        poolPill,
+        `$M = ${M}$ entries · $\\mu_${sel} = ${mu >= 0 ? '+' : ''}${mu.toFixed(2)},\\; \\sigma_${sel} = ${std.toFixed(2)}$`,
+      );
+      setStatus(
+        capDist,
+        `Channel $c=${sel}$: raw $x \\to \\hat x \\to y = \\gamma_${sel}\\hat x + \\beta_${sel}$`,
+      );
+
+      const t = theme();
+      const coral = '#e05a47';
+      const H = 208;
+      const { ctx, width } = fitCanvas(distCv, H);
+      const padL = 14;
+      const padR = 14;
+      const pW = Math.max(120, width - padL - padR);
+      const vMin = -4.2;
+      const vMax = 4.6;
+      const xPx = (v: number) =>
+        padL + ((Math.max(vMin, Math.min(vMax, v)) - vMin) / (vMax - vMin)) * pW;
+      const zeroX = Math.round(xPx(0)) + 0.5;
+
+      // Vertical 0 line across all 3 tracks
+      ctx.save();
+      ctx.strokeStyle = t.muted;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(zeroX, 12);
+      ctx.lineTo(zeroX, H - 22);
+      ctx.stroke();
+      ctx.restore();
+
+      const sub = ['₀', '₁', '₂'][sel];
+      const rows = [
+        {
+          y: 44,
+          vals: raw,
+          mean: mu,
+          sd: std,
+          col: '#9b7fd1',
+          lblL: `1. Raw channel c=${sel}`,
+          lblR: `μ${sub}=${mu >= 0 ? '+' : ''}${mu.toFixed(2)}, σ${sub}=${std.toFixed(2)}`,
+          shadeNeg: false,
+        },
+        {
+          y: 108,
+          vals: xHat,
+          mean: 0,
+          sd: 1,
+          col: t.accent,
+          lblL: '2. Normalized x̂',
+          lblR: 'μ=0.00, σ=1.00',
+          shadeNeg: false,
+        },
+        {
+          y: 172,
+          vals: y,
+          mean: beta,
+          sd: gamma,
+          col: gamma < 0.03 && Math.abs(beta) < 0.03 ? coral : t.accent,
+          lblL: `3. y = γ${sub}x̂ + β${sub}`,
+          lblR: `${activeFrac}% > 0 (post-ReLU)`,
+          shadeNeg: true,
+        },
+      ];
+
+      rows.forEach((r, rIdx) => {
+        if (r.shadeNeg) {
+          ctx.fillStyle = 'rgba(224, 90, 71, 0.09)';
+          ctx.fillRect(padL, r.y - 13, zeroX - padL, 26);
+          ctx.font = `9.5px ${t.mono}`;
+          ctx.fillStyle = coral;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (zeroX - padL > 72) {
+            ctx.fillText('ReLU clips <0', padL + 4, r.y);
+          }
+        }
+
+        // Baseline
+        ctx.strokeStyle = t.line;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padL, r.y + 0.5);
+        ctx.lineTo(padL + pW, r.y + 0.5);
+        ctx.stroke();
+
+        // Mean ± 1 sd span bar
+        if (r.sd > 0.02) {
+          const x0 = xPx(r.mean - r.sd);
+          const x1 = xPx(r.mean + r.sd);
+          ctx.fillStyle = r.col;
+          ctx.globalAlpha = 0.18;
+          ctx.beginPath();
+          ctx.roundRect(x0, r.y - 8, Math.max(2, x1 - x0), 16, 4);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+
+        // Individual 27 sample dots with slight deterministic vertical jitter
+        r.vals.forEach((v, i) => {
+          const jitter = ((i % 5) - 2) * 2.1;
+          ctx.fillStyle = r.shadeNeg && v <= 0 ? coral : r.col;
+          ctx.globalAlpha = r.shadeNeg && v <= 0 ? 0.45 : 0.85;
+          ctx.beginPath();
+          ctx.arc(xPx(v), r.y + jitter, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.globalAlpha = 1;
+
+        // Mean marker tick
+        const mx = xPx(r.mean);
+        ctx.strokeStyle = t.fg;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(mx, r.y - 10);
+        ctx.lineTo(mx, r.y + 10);
+        ctx.stroke();
+
+        // Labels above track
+        ctx.font = `10px ${t.mono}`;
+        ctx.textBaseline = 'bottom';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = t.muted;
+        ctx.fillText(r.lblL, padL, r.y - 13);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = rIdx === 2 ? r.col : t.fg;
+        ctx.fillText(r.lblR, padL + pW, r.y - 13);
+      });
+
+      // Bottom ticks
+      ctx.font = `10px ${t.mono}`;
+      ctx.fillStyle = t.muted;
+      ctx.textBaseline = 'top';
+      for (const tv of [-4, -2, 0, 2, 4]) {
+        ctx.textAlign = 'center';
+        ctx.fillText(tv > 0 ? `+${tv}` : String(tv), xPx(tv), H - 17);
+      }
+    };
+
+    idxBtns.forEach((btn, i) => {
+      btn.addEventListener('click', () => {
+        sel = i;
+        syncControls();
+        draw();
+      });
+    });
+
+    for (const chip of root.querySelectorAll<HTMLButtonElement>('[data-preset]')) {
+      chip.addEventListener('click', () => {
+        const p = chip.dataset.preset;
+        if (p === 'default') {
+          gammas[sel] = 1.0;
+          betas[sel] = 0.0;
+        } else if (p === 'linear') {
+          gammas[sel] = 1.0;
+          betas[sel] = 1.5;
+        } else {
+          const { mu, std } = getChannelStats(sel);
+          gammas[sel] = Math.min(2.2, Math.max(0, Number(std.toFixed(2))));
+          betas[sel] = Math.min(2.0, Math.max(-2.0, Number(mu.toFixed(2))));
+        }
+        syncControls();
+        draw();
+      });
+    }
+
+    gammaIn.addEventListener('input', () => {
+      gammas[sel] = Number(gammaIn.value);
+      draw();
+    });
+    betaIn.addEventListener('input', () => {
+      betas[sel] = Number(betaIn.value);
+      draw();
+    });
+
+    syncControls();
+    draw();
+    redrawOn(distCv, draw);
+  }
+</script>
+
+<style>
+  .bn-explorer {
+    margin: 2.4rem 0;
+    padding: 1.2rem 1.3rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  .figure-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0.75rem;
+    margin-bottom: 0.95rem;
+  }
+  .pool-pill {
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem 1rem;
+    margin-bottom: 0.85rem;
+  }
+  .ctl-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .presets-group {
+    margin-left: auto;
+  }
+  .ctl-label {
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    color: var(--muted);
+  }
+  .chip-btn {
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    padding: 0.28rem 0.55rem;
+  }
+  .chip-btn:hover {
+    border-color: var(--accent);
+    color: var(--fg);
+  }
+  .sliders-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.25rem;
+    margin-bottom: 1.05rem;
+  }
+  .sliders-row label {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.25rem 0.6rem;
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+  .sliders-row output {
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  .sliders-row input[type='range'] {
+    grid-column: 1 / -1;
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+    margin: 0;
+  }
+  .bn-body {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 1.2rem;
+    align-items: start;
+  }
+  .panel-cap {
+    margin: 0 0 0.5rem;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  .batch-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 0.42rem;
+  }
+  .bn-explorer :global(.tensor-hdr) {
+    display: grid;
+    grid-template-columns: 38px repeat(3, 44px);
+    gap: 0.42rem;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  .bn-explorer :global(.batch-row) {
+    display: grid;
+    grid-template-columns: 38px repeat(3, 44px);
+    gap: 0.42rem;
+    align-items: center;
+  }
+  .bn-explorer :global(.b-lbl) {
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    color: var(--muted);
+  }
+  .bn-explorer :global(.slice-grid) {
+    width: 44px;
+    height: 44px;
+    padding: 3px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2px;
+    border-radius: 5px;
+    border: 1.5px solid var(--line);
+    background: var(--bg);
+    cursor: pointer;
+    transition: opacity 130ms ease, border-color 130ms ease, transform 100ms ease;
+  }
+  .bn-explorer :global(.slice-grid:hover) {
+    border-color: var(--accent);
+  }
+  .bn-explorer :global(.slice-grid.pooled) {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .bn-explorer :global(.slice-grid.dimmed) {
+    opacity: 0.28;
+  }
+  .bn-explorer :global(.px-cell) {
+    border-radius: 1.5px;
+    background: var(--px-bg);
+  }
+  .dist-panel {
+    min-width: 0;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+  }
+  @media (max-width: 680px) {
+    .bn-body {
+      grid-template-columns: 1fr;
+    }
+    .tensor-panel {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .presets-group {
+      margin-left: 0;
+    }
+    .sliders-row {
+      grid-template-columns: 1fr;
+      gap: 0.75rem;
+    }
+  }
+</style>
