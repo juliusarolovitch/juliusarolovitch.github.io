@@ -1,0 +1,91 @@
+\documentclass[border=10pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta}
+\tikzset{
+  brbox/.style={draw=blue,fill=blue!8,rounded corners=3pt,line width=0.7pt,font=\scriptsize,align=center,inner sep=3.5pt},
+  prebox/.style={draw=purple,fill=purple!8,rounded corners=3pt,line width=0.7pt,font=\scriptsize,align=center,inner sep=3.5pt},
+  gate/.style={draw=red,fill=red!12,rounded corners=2.5pt,line width=0.8pt,font=\scriptsize\bfseries,text=red,inner sep=3pt},
+  sum/.style={circle,draw=gray,fill=gray!8,line width=0.75pt,inner sep=0pt,minimum size=5.2mm,font=\scriptsize},
+  arr/.style={-{Latex[length=1.8mm]},thick,draw=gray},
+  rail/.style={-{Latex[length=1.8mm]},line width=1.15pt,draw=green},
+  lbl/.style={font=\scriptsize,align=center},
+  sub/.style={font=\scriptsize,text=gray,align=center},
+  hdr/.style={font=\scriptsize\bfseries,anchor=west}
+}
+
+\begin{document}
+\begin{tikzpicture}
+
+% ============================================================
+% TOP ROW: POST-ACTIVATION (2015)
+% ============================================================
+\node[hdr] at (0.00, 2.95) {Post-activation (2015)};
+
+% Stream start x_l
+\node[lbl] (p_in) at (0.18, 1.15) {$x_\ell$};
+
+% Block l: split at x=0.95, sum at x=4.15, ReLU gate at x=5.30
+\fill[gray] (0.95, 1.15) circle (1.3pt);
+\node[brbox,minimum width=2.45cm] (pb1) at (2.55, 2.22)
+  {$\text{Conv} \to \operatorname{BN} \to \operatorname{ReLU}$\\$\text{Conv} \to \operatorname{BN}$};
+\node[sum] (ps1) at (4.15, 1.15) {$+$};
+\node[gate] (pg1) at (5.32, 1.15) {ReLU};
+\node[sub,text=red] at (5.32, 0.58) {gate $\mathbf{1}_{y_\ell > 0}$};
+
+\draw[arr] (p_in.east) -- (ps1.west);
+\draw[arr,draw=blue] (0.95, 1.15) |- (pb1.west);
+\draw[arr,draw=blue] (pb1.east) -| (ps1.north);
+\draw[arr] (ps1.east) -- (pg1.west);
+
+% Mid stream x_{l+1} and Block l+1: split at x=6.65, sum at x=9.85, ReLU gate at x=11.02
+\node[lbl] at (6.24, 1.44) {$x_{\ell+1}$};
+\fill[gray] (6.65, 1.15) circle (1.3pt);
+\node[brbox,minimum width=2.45cm] (pb2) at (8.25, 2.22)
+  {$\text{Conv} \to \operatorname{BN} \to \operatorname{ReLU}$\\$\text{Conv} \to \operatorname{BN}$};
+\node[sum] (ps2) at (9.85, 1.15) {$+$};
+\node[gate] (pg2) at (11.02, 1.15) {ReLU};
+\node[sub,text=red] at (11.02, 0.58) {gate $\mathbf{1}_{y_{\ell+1} > 0}$};
+\node[lbl] (p_out) at (12.42, 1.15) {$x_{\ell+2}$};
+
+\draw[arr] (pg1.east) -- (ps2.west);
+\draw[arr,draw=blue] (6.65, 1.15) |- (pb2.west);
+\draw[arr,draw=blue] (pb2.east) -| (ps2.north);
+\draw[arr] (ps2.east) -- (pg2.west);
+\draw[arr] (pg2.east) -- (p_out.west);
+
+% Subtle divider
+\draw[gray!35,dashed] (0.00, 0.05) -- (12.75, 0.05);
+
+% ============================================================
+% BOTTOM ROW: PRE-ACTIVATION (2016)
+% ============================================================
+\node[hdr] at (0.00, -0.42) {Pre-activation (2016)};
+
+\node[lbl] (q_in) at (0.18, -2.32) {$x_\ell$};
+
+% Block l: split at x=0.95, sum at x=4.65 (no ReLU on rail!)
+\fill[green] (0.95, -2.32) circle (1.4pt);
+\node[prebox,minimum width=2.72cm] (qb1) at (2.80, -1.25)
+  {$\operatorname{BN} \to \operatorname{ReLU} \to \text{Conv}$\\$\operatorname{BN} \to \operatorname{ReLU} \to \text{Conv}$};
+\node[sum,draw=green] (qs1) at (4.65, -2.32) {$+$};
+
+% Block l+1: split at x=6.65, sum at x=10.35 (no ReLU on rail!)
+\node[lbl] at (5.68, -2.02) {$x_{\ell+1}$};
+\fill[green] (6.65, -2.32) circle (1.4pt);
+\node[prebox,minimum width=2.72cm] (qb2) at (8.50, -1.25)
+  {$\operatorname{BN} \to \operatorname{ReLU} \to \text{Conv}$\\$\operatorname{BN} \to \operatorname{ReLU} \to \text{Conv}$};
+\node[sum,draw=green] (qs2) at (10.35, -2.32) {$+$};
+\node[lbl] (q_out) at (12.42, -2.32) {$x_{\ell+2}$};
+
+\draw[rail] (q_in.east) -- (qs1.west);
+\draw[rail] (qs1.east) -- (qs2.west);
+\draw[rail] (qs2.east) -- (q_out.west);
+
+\draw[arr,draw=purple] (0.95, -2.32) |- (qb1.west);
+\draw[arr,draw=purple] (qb1.east) -| (qs1.north);
+\draw[arr,draw=purple] (6.65, -2.32) |- (qb2.west);
+\draw[arr,draw=purple] (qb2.east) -| (qs2.north);
+
+\end{tikzpicture}
+\end{document}

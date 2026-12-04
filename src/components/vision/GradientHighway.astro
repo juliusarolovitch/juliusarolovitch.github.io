@@ -6,8 +6,8 @@
   <div class="sliders">
     <label>
       <span data-lbl-depth>Depth L (blocks)</span>
-      <output data-depth-out>48</output>
-      <input type="range" min="6" max="80" step="2" value="48" data-depth />
+      <output data-depth-out>60</output>
+      <input type="range" min="8" max="300" step="4" value="60" data-depth />
     </label>
     <label>
       <span data-lbl-gain>Per-layer gain σ</span>
@@ -31,7 +31,7 @@
   import { fitCanvas, redrawOn, setStatus, theme } from '../../lib/viz';
 
   const DIM = 8;
-  const MAX_L = 80;
+  const MAX_L = 300;
   const mats: Float64Array[] = [];
   {
     let s = 1337;

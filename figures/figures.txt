@@ -17,3 +17,4 @@ notes/lenet-architecture.tex public/notes/reinforcement-learning/lenet-architect
 notes/batchnorm-layer.tex public/notes/reinforcement-learning/batchnorm-layer.svg
 notes/plain-block.tex public/notes/reinforcement-learning/plain-block.svg
 notes/resnet-macro.tex public/notes/reinforcement-learning/resnet-macro.svg
+notes/post-vs-preact.tex public/notes/reinforcement-learning/post-vs-preact.svg

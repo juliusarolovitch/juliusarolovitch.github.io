@@ -16,6 +16,7 @@ import ResidualStreamExplorer from '../../../components/vision/ResidualStreamExp
 import PathEnsembleExplorer from '../../../components/vision/PathEnsembleExplorer.astro';
 import ProjectionShortcutExplorer from '../../../components/vision/ProjectionShortcutExplorer.astro';
 import ResNetArchitectureExplorer from '../../../components/vision/ResNetArchitectureExplorer.astro';
+import ResNetFamilyBlueprint from '../../../components/vision/ResNetFamilyBlueprint.astro';
 
 ## Introduction
 
@@ -38,9 +39,9 @@ standard image-classification benchmark, a 56-layer network had higher training 
 18-layer networks.
 
 The surprising part was that the deeper networks performed worse on the examples they were trained
-on. That optimization failure—and their remarkably simple fix, $y = \mathcal{F}(x) + x$—produced
-*ResNet*, unlocking networks hundreds of layers deep and introducing the residual stream that
-underpins modern transformers.
+on. That optimization failure - and their remarkably simple fix — produced *ResNet*, unlocking
+networks hundreds of layers deep and introducing the residual stream that underpins modern
+transformers.
 
 ## The Degradation Problem
 
@@ -323,8 +324,8 @@ block below:
 
 <ResNetStepper kind="basic" />
 
-At first glance, adding $+ x$ can feel almost like a sleight of hand: if a linear convolution could
-in principle represent an identity kernel anyway, we have barely changed the family of functions the
+At first glance, adding $+ x$ can feel almost like a cheating - if a linear convolution could in
+principle represent an identity kernel anyway, we have barely changed the family of functions the
 network can express. Why should changing how we write the formula alter what gradient descent finds?
 
 Because gradient descent depends heavily on where weight space is centered. In a plain block,
@@ -341,13 +342,12 @@ and therefore $\mathcal{H}(x) = x$.
 
 ## Gradient Flow and Skip Connections
 
-The deepest reason skip connections unlock extreme depth shows up as soon as we trace how
-backpropagation sends error signals from the output loss back to early layers.
+The most complete explanation of why skip connections unlock extreme depth shows up as soon as we
+trace how backpropagation sends error signals from the output loss back to early layers.
 
-To see the algebra in its cleanest form, consider a stack of residual blocks where every nonlinear
-operation (BatchNorm and $\operatorname{ReLU}$) lives *inside* the branch $\mathcal{F}_\ell$,
-leaving the skip path as pure addition (the *pre-activation* block introduced in He et al.'s 2016
-follow-up paper):
+Consider a stack of residual blocks where every nonlinear operation (BatchNorm and
+$\operatorname{ReLU}$) lives *inside* the branch $\mathcal{F}_\ell$, leaving the skip path as pure
+addition (the *pre-activation* block introduced in He et al.'s 2016 follow-up paper):
 
 $$
 x_{\ell + 1} = x_\ell + \mathcal{F}_\ell(x_\ell, W_\ell).
@@ -376,11 +376,9 @@ feature volume $x_\ell$. Imagine flattening all $N = C \cdot H \cdot W$ numbers 
 likewise $x_L$) into an $N$-element vector so we can use standard multivariable calculus:
 
 - The derivative $\frac{\partial x_L}{\partial x_\ell}$ is an $N \times N$ table of partial
-  derivatives—called a *Jacobian matrix*—whose $(p, q)$ entry records how much entry $p$ of $x_L$
-  changes per unit nudge to entry $q$ of $x_\ell$.
-- Differentiating $x_\ell$ with respect to itself produces the $N \times N$ *identity matrix* $I$
-  (ones down the main diagonal and zeros everywhere else, because entry $p$ of $x_\ell$ changes at
-  rate $1$ with respect to itself and rate $0$ with respect to every other entry $q \neq p$).
+  derivatives - called a *Jacobian matrix* - whose $(p, q)$ entry records how much entry $p$ of
+  $x_L$ changes per unit nudge to entry $q$ of $x_\ell$.
+- Differentiating $x_\ell$ with respect to itself produces the $N \times N$ identity matrix $I$.
   Multiplying any vector by $I$ leaves that vector unchanged.
 
 Applying the multivariable chain rule to
@@ -397,7 +395,7 @@ $$
 \end{aligned}
 $$
 
-Look closely at those two additive pieces:
+Looking closely at those two pieces:
 
 1. The first term, $\frac{\partial \mathcal{L}}{\partial x_L}$, arrives at layer $\ell$ directly
    from the end of the network without being multiplied by a single intermediate weight matrix.
@@ -412,27 +410,75 @@ Look closely at those two additive pieces:
 
 ### Post-Activation vs. Pre-Activation Blocks
 
-In the original 2015 ResNet paper, the final $\operatorname{ReLU}$ of each block was placed *after*
-the skip addition (*post-activation*):
-$x_{\ell + 1} = \operatorname{ReLU}(x_\ell + \mathcal{F}_\ell(x_\ell))$. Because that outer
-$\operatorname{ReLU}$ clips negative values on the combined stream, the skip path is not quite a
-pure identity when entries dip below zero. Up to 100–150 layers, post-activation trains well and
-remains what PyTorch's standard `torchvision.models.resnet18` and `resnet50` implement.
+Notice a subtle assumption in the clean unrolling
+$x_L = x_\ell + \sum_{k=\ell}^{L-1} \mathcal{F}_k(x_k)$ above - it required the skip addition to
+pass straight into the next block with nothing in between. In the original 2015 ResNet paper,
+however, each block placed its final $\operatorname{ReLU}$ *after* the addition (*post-activation*):
 
-When He et al. pushed depth past $1{,}000$ layers on CIFAR-10 in 2016, however, those repeated
-post-addition $\operatorname{ReLU}$ gates started impeding signal flow again. Moving BatchNorm and
-$\operatorname{ReLU}$ *inside* the branch right before each convolution (*pre-activation*:
-`BN -> ReLU -> Conv -> BN -> ReLU -> Conv`) cleared every obstacle off the skip rail and enabled a
-1,001-layer ResNet to train smoothly and beat shallower versions. Step through the unobstructed
-forward and backward paths below:
+$$
+y_\ell = x_\ell + \mathcal{F}_\ell(x_\ell),
+\qquad
+x_{\ell + 1} = \operatorname{ReLU}(y_\ell).
+$$
+
+Up to $100$–$150$ layers, post-activation trains well and remains what PyTorch's standard
+`torchvision` ResNet-18 through ResNet-152 implement. When He et al. pushed depth past $1{,}000$
+layers on CIFAR-10 in 2016, however, training accuracy degraded again because placing
+$\operatorname{ReLU}$ on the main stream after every addition impedes both the forward pass and the
+backward pass:
+
+- *Forward pass* Substituting block $\ell$ into block $\ell + 1$ gives
+  $x_{\ell + 2} = \operatorname{ReLU}\bigl(\operatorname{ReLU}(x_\ell + \mathcal{F}_\ell(x_\ell)) + \mathcal{F}_{\ell + 1}(x_{\ell + 1})\bigr)$.
+  Because every block wraps the combined stream in $\operatorname{ReLU}$, the recurrence no longer
+  telescopes into a simple sum, and $x_\ell$ is restricted to non-negative numbers; positive branch
+  updates accumulate freely, whereas any negative update large enough to pull $y_\ell$ below zero
+  gets clipped flat to $0$, biasing activations upward across hundreds of blocks.
+- *Backward pass* Recall that the derivative of $\operatorname{ReLU}(y_\ell)$ is the binary
+  indicator $\mathbf{1}_{y_\ell > 0}$ (equal to $1$ where $y_\ell > 0$, and $0$ where
+  $y_\ell \le 0$). Differentiating $x_{\ell + 1} = \operatorname{ReLU}(y_\ell)$ multiplies the
+  entire block Jacobian, including the skip path, by that gate:
+
+  $$
+  \frac{\partial x_{\ell + 1}}{\partial x_\ell}
+  = \operatorname{diag}(\mathbf{1}_{y_\ell > 0})\!\left(I + \frac{\partial \mathcal{F}_\ell(x_\ell)}{\partial x_\ell}\right).
+  $$
+
+  Along the pure skip path from block $L$ back to block $\ell$, the clean identity factor $1$ is
+  replaced by a product of $L - \ell$ binary gates $\prod_{k=\ell}^{L-1} \mathbf{1}_{y_k > 0}$. For
+  a gradient entry to travel straight down the skip wire to block $\ell$, $y_k$ must stay strictly
+  positive at *every* intermediate block. Across $16$ blocks (ResNet-34), most skip entries survive
+  intact; across $500$ blocks ($1{,}001$ layers), if each block has even a $5\%$ chance of dipping
+  to $\le 0$, the chance of an unbroken skip wire is $0.95^{500} \approx 7 \times 10^{-12}$—nearly
+  every direct gradient path gets severed somewhere along the way.
+
+He et al. (2016) resolved both issues by moving BatchNorm and $\operatorname{ReLU}$ *off* the main
+stream and placing them inside the branch right before each convolution (*pre-activation*:
+`BN -> ReLU -> Conv -> BN -> ReLU -> Conv`):
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/post-vs-preact.svg"
+    alt="Comparison of two chained post-activation blocks, where ReLU gates interrupt the main skip rail after every addition, versus pre-activation blocks, where BN and ReLU live inside the side branches and the skip rail stays unobstructed."
+    loading="lazy"
+  />
+</figure>
+
+Moving `BN -> ReLU` to the entrance of each branch accomplishes two things at once:
+
+1. *An unbroken skip highway.* With no activation function between `+` junctions, the main rail is a
+   pure additive wire $x_{\ell + 1} = x_\ell + \mathcal{F}_\ell(x_\ell)$. Forward activations can
+   take both positive and negative values so branches add or subtract symmetrically, and the skip
+   derivative is an unconditional $1$ at every block ($\prod_{k=\ell}^{L-1} 1 = 1$, even across
+   $1{,}000+$ layers) because every $\operatorname{ReLU}$ gate now sits inside $\mathcal{F}_\ell$.
+2. *Normalized inputs to every convolution.* Each branch taps a side copy of the unclipped stream
+   $x_\ell$, normalizes the full summed signal $\operatorname{BN}(x_\ell)$ to unit scale before
+   applying $\operatorname{ReLU}$ and $W_1$, and adds $W_2$'s raw signed output back onto the rail.
+   With this change, a $1{,}001$-layer ResNet trained smoothly on CIFAR-10 and beat shallower
+   $110$-layer counterparts.
+
+Step through a single pre-activation block's forward and backward paths below:
 
 <ResNetStepper kind="preact" />
-
-Drag the depth $L$ and per-layer derivative scale $\sigma$ below to compare how quickly a plain
-multiplicative chain $\sigma^L$ decays (or explodes) next to the post-activation and pre-activation
-residual paths:
-
-<GradientHighway />
 
 ## The Residual Stream and Path Ensembles
 
@@ -457,10 +503,10 @@ $L$ blocks reveals two complementary reasons:
 
 1. *A shared representation that blocks refine incrementally.* Because every block adds its output
    $\mathcal{F}_\ell(x_{\ell - 1})$ directly into the running tensor $x_{\ell - 1}$, all blocks
-   within a stage read from and write into a common coordinate space—what modern interpretability
-   research calls the *residual stream*. Empirically, each trained branch makes a relatively modest
-   vector update ($\|\mathcal{F}_\ell(x_{\ell-1})\| < \|x_{\ell-1}\|$), gradually sharpening edges,
-   suppressing noise, and grouping object parts rather than scrambling channels at every step.
+   within a stage read from and write into a common coordinate space. Empirically, each trained
+   branch makes a relatively modest vector update
+   ($\|\mathcal{F}_\ell(x_{\ell-1})\| < \|x_{\ell-1}\|$), gradually sharpening edges, suppressing
+   noise, and grouping object parts rather than scrambling channels at every step.
 2. *An implicit collection of $2^L$ paths.* At block $1$, information can either follow the skip
    wire or pass through $\mathcal{F}_1$; at block $2$, each of those two signals again splits two
    ways. Across $L$ blocks there are $2^L$ distinct input-to-output paths! By the binomial theorem,
@@ -618,6 +664,39 @@ Pooling against a VGG-style flattened readout head:
 
 <ResNetArchitectureExplorer />
 
+### Canonical Variants
+
+Putting the stem, stage-transition shortcuts, block types, and global average pooling readout
+together yields the five standard ImageNet architectures introduced in He et al. (2015)—ResNet-18,
+ResNet-34, ResNet-50, ResNet-101, and ResNet-152.
+
+By convention, the number in `ResNet-N` counts only layers with learnable convolution or linear
+weights along the main path: $1$ stem $7 \times 7$ convolution, all stage convolutions ($2$ per
+basic block or $3$ per bottleneck block), and $1$ final $1{,}000$-way linear layer (max pooling,
+global average pooling, BatchNorm, and $1 \times 1$ shortcut projections are excluded from the
+count). All five models share the exact same $7 \times 7$ stem, the same four spatial grid sizes
+($56^2 \to 28^2 \to 14^2 \to 7^2$), and the same global average pooling head, differing only in
+block type and how many blocks $(N_1, N_2, N_3, N_4)$ they stack in each stage:
+
+- *ResNet-18* $(2, 2, 2, 2)$ and *ResNet-34* $(3, 4, 6, 3)$ use $2$-layer basic blocks with channel
+  widths $64 \to 128 \to 256 \to 512$, totaling $1 + 2(8) + 1 = 18$ and $1 + 2(16) + 1 = 34$
+  weighted layers ($11.7\text{M}$ and $21.8\text{M}$ parameters).
+- *ResNet-50* $(3, 4, 6, 3)$ keeps the exact $16$-block schedule of ResNet-34, swapping each
+  $2$-layer basic block for a $3$-layer bottleneck block (`1×1 -> 3×3 -> 1×1`) to give
+  $1 + 3(16) + 1 = 50$ layers. That swap widens the residual stream $4\times$ (to
+  $256 \to 512 \to 1024 \to 2048$ channels) while raising total parameters by less than $4\text{M}$
+  ($25.6\text{M}$).
+- *ResNet-101* $(3, 4, 23, 3)$ and *ResNet-152* $(3, 8, 36, 3)$ leave Stage 1 ($56 \times 56$) and
+  Stage 4 ($7 \times 7$) fixed at $3$ blocks each and pour nearly all extra depth into *Stage 3*
+  ($14 \times 14$). At $14 \times 14$, feature maps occupy $16\times$ less memory per channel than
+  in Stage 1, yet still preserve a $196$-cell spatial grid fine enough to compose object parts
+  before Stage 4 collapses to $7 \times 7$.
+
+Hover across the proportional block towers or stage rows below to compare all five architectures and
+their exact filter layouts side by side:
+
+<ResNetFamilyBlueprint />
+
 ### Zero-$\gamma$ Initialization
 
 One practical refinement (popularized by Goyal et al., 2017, for large-batch ImageNet training and
@@ -635,13 +714,13 @@ smoothly turn each block on as needed.
 ## Conclusion
 
 More than any single convolutional architecture, ResNet's lasting contribution is the skip
-connection itself: passing a shared state $x_\ell$ down an unobstructed path while learned layers
+connection itself - passing a shared state $x_\ell$ down an unobstructed path while learned layers
 add incremental updates $x_{\ell + 1} = x_\ell + \mathcal{F}_\ell(x_\ell)$ has been reused directly
 across transformers, diffusion models, and modern state-space architectures. And while large-scale
 vision pretraining has largely shifted toward Vision Transformers and newer convnet variants,
 ResNet-18, ResNet-34, and ResNet-50 remain everyday workhorses in visuomotor robot policies, medical
-and industrial imaging, and real-time edge inference—settings where datasets are modest,
-convolutional inductive biases prevent overfitting, and fast, predictable encoders still matter.
+and industrial imaging, and real-time edge inference where datasets are modest,
+ and fast, predictable encoders still matter.
 
 ## References
 
