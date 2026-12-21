@@ -58,8 +58,8 @@ decoder state $s_0$, start token $y_0$, and all retained encoder states $h_1, \l
    e_{1,j} = f_{\mathrm{att}}(s_0,\, h_j), \qquad j = 1, \ldots, n.
    $$
 
-   Each scalar $e_{1,j} \in \mathbb{R}$ answers - *given that the decoder is currently in state
-   $s_0$, how useful is encoder position $j$ for predicting the next output?*
+   Each scalar $e_{1,j} \in \mathbb{R}$ answers—*given that the decoder is currently in state $s_0$,
+   how useful is encoder position $j$ for predicting the next output?*
 
 2. *Normalize into attention weights.* The alignment function outputs raw scores, which can be
    negative and are unnormalized. We pass $(e_{1,1}, \ldots, e_{1,n})$ through
@@ -85,17 +85,17 @@ decoder state $s_0$, start token $y_0$, and all retained encoder states $h_1, \l
 
 Note that $f_{\mathrm{att}}$ never needs ground-truth labels telling it which word aligns to which.
 Every operation, including the MLP $f_{\mathrm{att}}$, the $\operatorname{softmax}$, and the
-weighted sum $\sum_j \alpha_{t,j} h_j$ is smooth and differentiable, so standard backpropagation
+weighted sum $\sum_j \alpha_{t,j} h_j$, is smooth and differentiable, so standard backpropagation
 from the final prediction loss trains the alignment network end to end.
 
 ### Visualizing Attention
 
 Take the phrase `We support the European Economic Area.`, translated to French as
 `Nous soutenons la zone économique européenne.` The phrase `European Economic Area` reverses word
-order in French. We can see this pattern in the attention weight map of a transformer charged with
-capturing that alignment: when emitting `zone`, the decoder looks at `Area`; for `économique`, it
-looks at `Economic`; and for `européenne`, at `European`. Training learns such alignments from
-translation error without explicit labels - cool :D!
+order in French. We can see this pattern in the attention weights of an RNN translation model like
+Bahdanau's: when emitting `zone`, the decoder looks at `Area`; for `économique`, it looks at
+`Economic`; and for `européenne`, at `European`. Training learns such alignments from translation
+error without explicit labels—cool :D!
 
 <figure>
   <img
@@ -122,13 +122,8 @@ representation of `it`. Its embedding in isolation doesn't tell us much, so we w
 incorporate information from other words in the sentence.
 
 What if we simply used the embedding of `it` in place of the decoder state from our previous
-example?
-$$
-e_i=f_\theta(x_{\text{it}},x_i)
-$$
-
-We could compute a score against every word in the sentence and then take a weighted sum of their
-embeddings.
+example? We could compute a score against every word in the sentence and then take a weighted sum of
+their embeddings.
 $$
 e_j=f_\theta(x_{\text{it}},x_j)
 $$
@@ -202,7 +197,8 @@ $$
 </figure>
 
 Now that we've projected queries and keys into learned representations, we can also choose a simple
-dot product as our scoring function, since the scoring is captured by the learned matrices:
+dot product as our scoring function (as Luong et al., 2015, did for RNN attention), since the
+scoring is captured by the learned matrices:
 
 $$
 e_{ij}=q_i^Tk_j=(W_Qx_i)^T(W_Kx_j)
@@ -256,8 +252,8 @@ a single representation of `brown` say both “I'm a color attribute” and “t
 <p class="note-qa-label">The answer</p>
 
 We don't strictly need them to be separate. Attention can work with the same vector serving as both
-the key and the value. The version we started with did exactly that. The reason is that the optimal
-representation for determining relevance isn't necessarily the optimal representation for
+the key and the value. The version we started with did exactly that. We separate them because the
+optimal representation for determining relevance isn't necessarily the optimal representation for
 transferring information.
 
 </div>
@@ -406,7 +402,7 @@ $$
 Under our simplifying assumptions, the variance of the scaled attention scores is now independent of
 the query/key dimensionality.
 
-Note - we're not forcing the learned scores to have unit variance throughout training. We're simply
+Note: we're not forcing the learned scores to have unit variance throughout training. We're simply
 compensating for the natural growth in score magnitude that arises from summing more coordinate
 products. It's a heuristic adjustment to stabilize training.
 
@@ -480,10 +476,10 @@ actual information we retrieve.
 There's no fundamental reason why the queries need to originate from the same collection of
 representations as the keys and values.
 
-Consider the problem of image captioning, where we want to generate a textual description of an
-image. Suppose a CNN has encoded the image into a collection of feature vectors, each representing
-information about a particular spatial region of the image. Meanwhile, our text decoder maintains a
-sequence of token representations.
+Consider the problem of image captioning (Xu et al., 2015), where we want to generate a textual
+description of an image. Suppose a CNN has encoded the image into a collection of feature vectors,
+each representing information about a particular spatial region of the image. Meanwhile, our text
+decoder maintains a sequence of token representations.
 
 As we're generating the caption `A brown dog is ...`, we'd like the text decoder to retrieve
 relevant visual information from the image to help determine what the dog is doing. We can use the
@@ -497,7 +493,7 @@ text representations to query the image features.
   />
 </figure>
 
-This is called **cross-attention** - we contextualize representations from one collection using
+This is called **cross-attention**: we contextualize representations from one collection using
 information contained in another.
 
 ### Formulating Cross-Attention
@@ -658,6 +654,11 @@ $$
 
 </figure>
 
+Note that this independence has a cost, as nothing in this formula is specific to where a token sits
+in the input. If we reorder the rows of $X$, the rows of $O$ are reordered the same way with each
+row unchanged. So `dog chased ball` and `ball chased dog` give the same set of outputs. We'll add
+position information in the upcoming Transformer note.
+
 But this raises a question: if attention can process all positions together, how do we use it to
 generate text one token at a time?
 
@@ -676,7 +677,7 @@ We'd like to compute all five predictions in one forward pass. Feeding in the fi
 `The red cup is empty` gives us five query positions and five output vectors. A prediction layer can
 use each output to predict the corresponding next token.
 
-There's a catch, however: unrestricted attention lets `red` look directly at `cup` - the token we're
+There's a catch, however: unrestricted attention lets `red` look directly at `cup`—the token we're
 asking it to predict. The model could learn to read the answer from its input.
 
 To prevent this leakage, the representation at position $i$, used to predict token $i+1$, may only
@@ -701,7 +702,7 @@ we don't have the rest of the sentence available in advance.
 <AttentionGeneration />
 
 This is **autoregressive generation**, where we predict one token from the available prefix, append
-the selected token, and using the extended prefix to predict the next. Generation is sequential
+the selected token, and use the extended prefix to predict the next. Generation is sequential
 because each prediction depends on the tokens selected so far.
 
 We'll connect this to a language model in the upcoming Transformer note.
@@ -776,12 +777,12 @@ You made it! Thanks for reading!
 - Xu et al., [Show, Attend and Tell: Neural Image Caption Generation with Visual
   Attention](https://arxiv.org/abs/1502.03044) (ICML 2015). Applies soft and hard attention directly
   over 2D spatial grids of convolutional features.
+- Luong, Pham, & Manning, [Effective Approaches to Attention-based Neural Machine
+  Translation](https://arxiv.org/abs/1508.04025) (EMNLP 2015). Compares dot-product, bilinear, and
+  MLP alignment scores for RNN attention.
 - Vaswani et al., [Attention Is All You Need](https://arxiv.org/abs/1706.03762) (NeurIPS 2017).
   Abstracts attention into scaled dot-product query-key-value cross-attention and self-attention
   layers.
 - Erdem, [Introduction to Attention
   Mechanism](https://erdem.pl/2021/05/introduction-to-attention-mechanism/) (2021). Interactive
   visual walkthrough from recurrent sequence-to-sequence attention to standalone self-attention.
-- Dao, Fu, Ermon, Rudra, & Ré, [FlashAttention: Fast and Memory-Efficient Exact Attention with
-  IO-Awareness](https://arxiv.org/abs/2205.14135) (NeurIPS 2022). Computes exact scaled dot-product
-  attention in $O(n)$ HBM memory by tiling online softmax in SRAM.
