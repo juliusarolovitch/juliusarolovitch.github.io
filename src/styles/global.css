@@ -198,6 +198,90 @@ main {
   color: var(--muted);
 }
 
+/* Personal questions and answers stay together as a quiet reading aside. */
+.prose .note-qa {
+  margin: 1.75rem 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 3%, var(--surface));
+  overflow: hidden;
+}
+
+.prose .note-qa-part {
+  padding: 1.1rem 1.25rem;
+}
+
+.prose .note-qa-part + .note-qa-part {
+  border-top: 1px solid var(--line);
+}
+
+.prose .note-qa-part > p {
+  margin: 0.65rem 0 0;
+}
+
+.prose .note-qa-part > .note-qa-label {
+  margin: 0;
+  color: var(--link);
+  font: 600 0.78rem/1.5 var(--sans);
+  letter-spacing: 0.035em;
+}
+
+/* Textbook exercises: the question and its answer can be opened independently. */
+.prose details.note-example {
+  margin: 1.6rem 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  overflow: hidden;
+}
+
+.prose .note-example > summary {
+  padding: 1rem 1.25rem;
+  color: var(--fg);
+  font: 600 0.94rem/1.5 var(--sans);
+  cursor: pointer;
+}
+
+.prose .note-example summary::marker {
+  color: var(--accent);
+}
+
+.prose .note-example summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
+  border-radius: 8px;
+}
+
+.prose .note-example[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.prose .example-body {
+  padding: 0.25rem 1.25rem 1.25rem;
+  min-width: 0;
+}
+
+.prose .example-answer {
+  margin-top: 1rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--line);
+}
+
+.prose .example-answer > summary {
+  color: var(--link);
+  font: 600 0.85rem/1.6 var(--sans);
+  cursor: pointer;
+}
+
+.prose .example-answer > :last-child {
+  margin-bottom: 0;
+}
+
+@media (max-width: 480px) {
+  .prose .note-example > summary { padding: 0.85rem 1rem; }
+  .prose .example-body { padding-inline: 1rem; }
+}
+
 .prose img {
   max-width: 100%;
   height: auto;

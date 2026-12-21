@@ -18,3 +18,11 @@ notes/batchnorm-layer.tex public/notes/reinforcement-learning/batchnorm-layer.sv
 notes/plain-block.tex public/notes/reinforcement-learning/plain-block.svg
 notes/resnet-macro.tex public/notes/reinforcement-learning/resnet-macro.svg
 notes/post-vs-preact.tex public/notes/reinforcement-learning/post-vs-preact.svg
+notes/rnn-vs-attention.tex public/notes/reinforcement-learning/rnn-vs-attention.svg
+notes/attention-context.tex public/notes/reinforcement-learning/attention-context.svg
+notes/attention-qkv.tex public/notes/reinforcement-learning/attention-qkv.svg
+notes/cross-attention-sources.tex public/notes/reinforcement-learning/cross-attention-sources.svg
+notes/cross-attention-weights.tex public/notes/reinforcement-learning/cross-attention-weights.svg
+notes/attention-source-comparison.tex public/notes/reinforcement-learning/attention-source-comparison.svg
+notes/attention-parallelism.tex public/notes/reinforcement-learning/attention-parallelism.svg
+notes/attention-causal-visibility.tex public/notes/reinforcement-learning/attention-causal-visibility.svg

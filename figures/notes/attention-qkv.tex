@@ -1,0 +1,24 @@
+\documentclass[border=12pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\tikzset{
+  box/.style={draw=gray,fill=gray!8,rounded corners=3pt,line width=.75pt,align=center,minimum width=32mm,minimum height=12mm,font=\small,inner sep=5pt},
+  arr/.style={-{Latex[length=2mm]},line width=.85pt},
+  label/.style={font=\small,text=gray,align=center}
+}
+\begin{document}
+\begin{tikzpicture}
+\node[box,minimum width=44mm] (x) at (0,0) {\textbf{Word embedding}\\[3pt]$x_i\in\mathbb R^{128}$};
+\foreach \name/\col/\pos/\role/\symbol/\caption in {
+Q/purple/-4.2/Query/q/What do I need?,
+K/blue/0/Key/k/How can I be found?,
+V/orange/4.2/Value/v/What do I provide?} {
+  \node[box,draw=\col,fill=\col!10] (w\name) at (\pos,-2) {$W_\name$};
+  \node[box,draw=\col,fill=\col!10] (r\name) at (\pos,-4) {\textbf{\role}\\[3pt]$\symbol_i$};
+  \draw[arr,draw=\col] (x.south) -- (w\name.north);
+  \draw[arr,draw=\col] (w\name.south) -- (r\name.north);
+  \node[label] at (\pos,-5.15) {\caption};
+}
+\end{tikzpicture}
+\end{document}

@@ -1,0 +1,37 @@
+\documentclass[border=12pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta,backgrounds,fit}
+\tikzset{
+  box/.style={rounded corners=3pt,line width=.75pt,align=center,minimum height=9mm,font=\small,inner sep=5pt},
+  query/.style={box,draw=purple,fill=purple!10,minimum width=21mm},
+  pair/.style={box,draw=green,fill=green!10,minimum width=18mm},
+  arr/.style={-{Latex[length=1.7mm]},line width=.8pt}
+}
+\begin{document}
+\begin{tikzpicture}
+\node[font=\small\bfseries] (title) at (0,1.05) {Text representations $X$};
+\foreach \word/\i in {A/1,brown/2,dog/3,is/4} {
+  \node[query,minimum width=24mm] (t\i) at ({(\i-2.5)*3.2},0) {\word};
+  \node[query] (q\i) at ({(\i-2.5)*3.2},-1.6) {$q_\i$};
+  \draw[arr,draw=purple] (t\i.south) -- (q\i.north);
+}
+\foreach \i in {1,...,6} {
+  \node[pair] (kv\i) at ({(\i-3.5)*2.1},-4.1) {$k_\i,\;v_\i$};
+}
+\foreach \i in {1,...,4} {
+  \foreach \j in {1,...,6} {
+    \draw[gray!35,line width=.45pt] (q\i.south) -- (kv\j.north);
+  }
+}
+\draw[green,line width=1.7pt] (q4.south) -- (kv3.north);
+\draw[green,line width=2.7pt] (q4.south) -- (kv4.north);
+\node[box,draw=green,fill=green!8,minimum width=124mm,minimum height=12mm] (y) at (0,-5.7) {Spatial image features $Y$};
+\foreach \i in {1,...,6} {
+  \draw[arr,draw=green] (kv\i.south |- y.north) -- (kv\i.south);
+}
+\begin{scope}[on background layer]
+\node[box,draw=gray!50,fill=gray!4,fit=(t1)(t4)(title),inner xsep=5mm,inner ysep=5mm] {};
+\end{scope}
+\end{tikzpicture}
+\end{document}

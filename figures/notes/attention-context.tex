@@ -1,0 +1,25 @@
+\documentclass[border=12pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{positioning}
+\tikzset{
+  token/.style={draw=gray!40,fill=gray!6,rounded corners=3pt,minimum width=14mm,minimum height=9mm,font=\small,inner sep=3pt},
+  focus/.style={token,draw=green,fill=green!10},
+  query/.style={draw=purple,fill=purple!10,rounded corners=3pt,minimum width=35mm,minimum height=12mm,font=\small,align=center}
+}
+\begin{document}
+\begin{tikzpicture}
+\node[query] (q) at (0,2.7) {\textbf{it} (query)};
+\foreach \word/\i in {The/0,dog/1,chased/2,the/3,ball/4,because/5,it/6,was/7,excited/8} {
+  \node[token] (w\i) at ({(\i-4)*1.75},0) {\word};
+}
+\node[focus] at (w1) {dog};
+\node[focus] at (w8) {excited};
+\foreach \i/\thickness in {0/0.4,2/1.1,3/0.4,4/1.2,5/0.4,6/0.7,7/0.4} {
+  \draw[gray!65,line width=\thickness pt] (q.south) .. controls (0,1.8) and ({(\i-4)*1.4},.65) .. (w\i.north);
+}
+\foreach \i in {1,8} {
+  \draw[green,line width=2.7pt] (q.south) .. controls (0,1.8) and ({(\i-4)*1.4},.65) .. (w\i.north);
+}
+\end{tikzpicture}
+\end{document}

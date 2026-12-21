@@ -1,0 +1,77 @@
+\documentclass[border=12pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\tikzset{
+  tok/.style={draw=gray,fill=gray!8,rounded corners=2.5pt,line width=0.65pt,font=\scriptsize,minimum width=13mm,minimum height=7.6mm,align=center},
+  hid/.style={draw=blue,fill=blue!9,rounded corners=2.5pt,line width=0.7pt,font=\scriptsize,minimum width=12mm,minimum height=7.2mm,align=center},
+  ctxbad/.style={draw=red,fill=red!13,rounded corners=2.5pt,line width=0.9pt,font=\scriptsize\bfseries,text=red,minimum width=14mm,minimum height=7.6mm,align=center},
+  ctxgood/.style={draw=green,fill=green!12,rounded corners=2.5pt,line width=0.85pt,font=\scriptsize,minimum width=23mm,minimum height=8.2mm,align=center},
+  dec/.style={draw=purple,fill=purple!10,rounded corners=2.5pt,line width=0.75pt,font=\scriptsize,minimum width=14mm,minimum height=7.4mm,align=center},
+  arr/.style={-{Latex[length=1.8mm]},thick,draw=gray},
+  hdr/.style={font=\small\bfseries,anchor=west,text=black}
+}
+\begin{document}
+\begin{tikzpicture}
+
+% ============================================================
+% TOP: SINGLE FIXED CONTEXT VECTOR
+% ============================================================
+\node[hdr] at (-0.65, 3.05) {Single Context Vector};
+
+\foreach \i/\x in {1/0.1, 2/1.95, 3/3.80, 4/5.65} {
+  \node[tok] (rx\i) at (\x, 0.55) {$x_\i$};
+  \node[hid] (rh\i) at (\x, 1.95) {$h_\i$};
+  \draw[arr] (rx\i.north) -- (rh\i.south);
+}
+
+\draw[arr,draw=blue] (rh1.east) -- (rh2.west);
+\draw[arr,draw=blue] (rh2.east) -- (rh3.west);
+\draw[arr,draw=blue] (rh3.east) -- (rh4.west);
+
+\node[ctxbad] (rc) at (7.75, 1.95) {context $c$};
+\node[dec] (rs1) at (9.95, 1.95) {$s_1 \to y_1$};
+\node[dec] (rs2) at (9.95, 0.55) {$s_2 \to y_2$};
+
+\draw[arr,draw=red,line width=0.95pt] (rh4.east) -- (rc.west);
+\draw[arr,draw=red,line width=0.95pt] (rc.east) -- (rs1.west);
+\draw[arr,draw=red,line width=0.8pt]  (rc.south) |- (rs2.west);
+\draw[arr,draw=purple] (rs1.south) -- (rs2.north);
+
+% Divider
+\draw[gray!35,dashed] (-0.65, -0.25) -- (10.85, -0.25);
+
+% ============================================================
+% BOTTOM: DYNAMIC ATTENTION CONTEXT VECTOR
+% ============================================================
+\node[hdr] at (-0.65, -0.82) {Dynamic Context Vector};
+
+\foreach \i/\x in {1/0.1, 2/1.95, 3/3.80, 4/5.65} {
+  \node[tok] (ax\i) at (\x, -4.45) {$x_\i$};
+  \node[hid] (ah\i) at (\x, -3.10) {$h_\i$};
+  \draw[arr] (ax\i.north) -- (ah\i.south);
+}
+\draw[arr,draw=blue] (ah1.east) -- (ah2.west);
+\draw[arr,draw=blue] (ah2.east) -- (ah3.west);
+\draw[arr,draw=blue] (ah3.east) -- (ah4.west);
+
+\node[dec] (as0) at (9.85, -1.35) {state $s_{t-1}$};
+\node[ctxgood] (ac) at (9.85, -3.10) {$c_t = \sum_j \alpha_{t,j} h_j$};
+\node[dec] (as1) at (9.85, -4.45) {$s_t \to y_t$};
+
+\draw[arr,draw=purple] (as0.south) -- node[right=2pt,font=\scriptsize,text=purple]{$\alpha_{t,j}$} (ac.north);
+\draw[arr,draw=green]  (ac.south) -- (as1.north);
+
+% Weighted curves from every encoder state h_j into c_t
+\draw[-{Latex[length=1.7mm]},draw=green,line width=0.65pt,opacity=0.38]
+  (ah1.north) .. controls (0.6,-1.68) and (6.9,-1.78) .. ([yshift=2.2mm]ac.west);
+\draw[-{Latex[length=2.1mm]},draw=green,line width=1.85pt]
+  (ah2.north) .. controls (2.5,-1.80) and (7.0,-2.05) ..
+  node[above=2pt,pos=0.40,font=\scriptsize,text=green]{$\alpha_{t,2}$} ([yshift=1.0mm]ac.west);
+\draw[-{Latex[length=1.8mm]},draw=green,line width=1.1pt,opacity=0.75]
+  (ah3.north) .. controls (4.3,-2.22) and (7.2,-2.48) .. ([yshift=-0.3mm]ac.west);
+\draw[-{Latex[length=1.8mm]},draw=green,line width=0.95pt,opacity=0.65]
+  (ah4.east) -- ([yshift=-1.6mm]ac.west);
+
+\end{tikzpicture}
+\end{document}

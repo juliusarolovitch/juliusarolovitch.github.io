@@ -1,0 +1,787 @@
+---
+title: The Attention Mechanism
+updated: 2026-12-15
+hidden: false
+order: 6.3
+presentation: illustrated
+---
+
+import AttentionGeneration from '../../../components/vision/AttentionGeneration.astro';
+
+## The Context Bottleneck
+
+Around 2014, the standard way to map one sequence to another — say, translating an English sentence
+into French (Sutskever et al., 2014) — was an encoder–decoder recurrent neural network (RNN).
+
+An encoder RNN reads input tokens $x_1, x_2, \ldots, x_n$ one step at a time, updating a hidden
+vector $h_t$ at each step. Once the final token $x_n$ has been read, all intermediate states
+$h_1, \ldots, h_{n-1}$ are discarded. The decoder RNN is handed just two vectors to generate the
+entire output sequence $y_1, y_2, \ldots$:
+
+- an *initial decoder state* $s_0$, which initializes the decoder's running memory
+  ($s_0 \to s_1 \to s_2 \dots$) as it emits tokens, and
+- a single fixed *context vector* $c$ (typically built from the final encoder state $h_n$), which
+  must summarize the entire input sequence.
+
+On a four-word phrase, squeezing the whole input into one vector $c$ works fine. On a 50-word
+paragraph or a 100-step robot trajectory, a fixed-width vector $c$ becomes a bottleneck: details
+from $x_1$ and $x_2$ are overwritten long before $x_n$ arrives. Increasing the context width helps,
+but also grows the model without removing the fixed-capacity bottleneck.
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/rnn-vs-attention.svg"
+    alt="Top: a sequence-to-sequence RNN compresses x1 through x4 into a single fixed context vector c shared across every decoding step. Bottom: attention retains all encoder states h1 through h4 and forms a fresh weighted context vector c_t at each decoding step."
+    loading="lazy"
+  />
+</figure>
+
+In *Neural Machine Translation by Jointly Learning to Align and Translate* (2014), Dzmitry Bahdanau,
+Kyunghyun Cho, and Yoshua Bengio proposed keeping all encoder states $h_1, \ldots, h_n$, rather than
+compressing the input into a single fixed context vector. At each decoding step $t$, the decoder
+builds a fresh context vector $c_t$ by taking a weighted sum of those states. Each **attention
+weight** $\alpha_{t,j}$ determines how much encoder state $h_j$ contributes to that sum, allowing
+the decoder to focus on different parts of the input as it generates each word.
+
+## Attention
+
+### Stepping Through Attention
+
+Let's walk through how the decoder produces its first output ($t = 1$), starting from initial
+decoder state $s_0$, start token $y_0$, and all retained encoder states $h_1, \ldots, h_n$:
+
+1. *Compute alignment scores.* Compare the previous decoder state $s_0$ against each encoder state
+   $h_j$ using an *alignment function* $f_{\mathrm{att}}$—in Bahdanau's paper, a small multilayer
+   perceptron:
+
+   $$
+   e_{1,j} = f_{\mathrm{att}}(s_0,\, h_j), \qquad j = 1, \ldots, n.
+   $$
+
+   Each scalar $e_{1,j} \in \mathbb{R}$ answers - *given that the decoder is currently in state
+   $s_0$, how useful is encoder position $j$ for predicting the next output?*
+
+2. *Normalize into attention weights.* The alignment function outputs raw scores, which can be
+   negative and are unnormalized. We pass $(e_{1,1}, \ldots, e_{1,n})$ through
+   $\operatorname{softmax}$ to obtain non-negative *attention weights* summing to $1$:
+
+   $$
+   \alpha_{1,j} = \frac{\exp(e_{1,j})}{\sum_{\ell=1}^{n} \exp(e_{1,\ell})}.
+   $$
+
+3. *Form the context vector.* Multiply each encoder state $h_j$ by its attention weight
+   $\alpha_{1,j}$ and sum them into the step-specific context vector $c_1$:
+
+   $$
+   c_1 = \sum_{j=1}^{n} \alpha_{1,j}\, h_j.
+   $$
+
+4. *Emit the first output and repeat.* Feed $(c_1, s_0, y_0)$ into the decoder cell to emit the
+   first output $y_1$ and advance the decoder's memory to $s_1$. On timestep $t = 2$, nothing in the
+   recipe changes except swapping $s_0$ for $s_1$. We compute new scores
+   $e_{2,j} = f_{\mathrm{att}}(s_1, h_j)$, new weights $\alpha_{2,j}$, and a fresh context vector
+   $c_2 = \sum_j \alpha_{2,j} h_j$, repeating in a loop until the decoder emits a stop token
+   (`[EOS]`).
+
+Note that $f_{\mathrm{att}}$ never needs ground-truth labels telling it which word aligns to which.
+Every operation, including the MLP $f_{\mathrm{att}}$, the $\operatorname{softmax}$, and the
+weighted sum $\sum_j \alpha_{t,j} h_j$ is smooth and differentiable, so standard backpropagation
+from the final prediction loss trains the alignment network end to end.
+
+### Visualizing Attention
+
+Take the phrase `We support the European Economic Area.`, translated to French as
+`Nous soutenons la zone économique européenne.` The phrase `European Economic Area` reverses word
+order in French. We can see this pattern in the attention weight map of a transformer charged with
+capturing that alignment: when emitting `zone`, the decoder looks at `Area`; for `économique`, it
+looks at `Economic`; and for `européenne`, at `European`. Training learns such alignments from
+translation error without explicit labels - cool :D!
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/translation-attention.svg"
+    alt="Illustrative attention heatmap translating We support the European Economic Area to Nous soutenons la zone économique européenne. Rows are French output words; columns are English input words. High weights follow the diagonal for the first three words, then the anti-diagonal for the final three words: zone attends to Area, économique to Economic, and européenne to European."
+    loading="lazy"
+  />
+</figure>
+
+### Generalizing Attention
+
+Thus far, we've applied attention to an encoder–decoder problem. But attention is a more general
+concept:
+1. a vector expressing our current information needs
+2. a collection of vectors containing potentially useful information
+3. a mechanism for determining relevance
+4. a weighted aggregation of that information.
+
+The first vector is what we call a **query**.
+
+Consider the sentence `The dog chased the ball because it was excited.` Suppose each word has an
+initial embedding, and we're interested in producing a more informative, contextualized
+representation of `it`. Its embedding in isolation doesn't tell us much, so we would like to
+incorporate information from other words in the sentence.
+
+What if we simply used the embedding of `it` in place of the decoder state from our previous
+example?
+$$
+e_i=f_\theta(x_{\text{it}},x_i)
+$$
+
+We could compute a score against every word in the sentence and then take a weighted sum of their
+embeddings.
+$$
+e_j=f_\theta(x_{\text{it}},x_j)
+$$
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/attention-context.svg"
+    alt="The query it connects to every word in The dog chased the ball because it was excited. Stronger connections highlight dog and excited as useful context."
+    loading="lazy"
+  />
+</figure>
+
+Ideally, the resulting context vector would contain information about the dog and its excitement.
+
+<details class="note-example">
+<summary>Example 1 · Counting dimensions</summary>
+<div class="example-body">
+
+Suppose we have 10 word embeddings, each of dimensionality 128. We take the fifth embedding as our
+query, score it against all 10 embeddings using an MLP, apply softmax, and compute their weighted
+sum.
+
+- What is the dimensionality of the resulting context vector?
+- What happens if we repeat this operation for every word, using its own embedding as the query?
+
+<details class="example-answer">
+<summary>Show answer</summary>
+
+We'd still get a 128-dimensional vector—we're mixing the embeddings, not concatenating them. If we
+repeated this for every word, we'd get 10 context vectors. Each word would get its own mix of
+information from the sentence to help put it in context. That's self-attention.
+
+</details>
+</div>
+</details>
+
+For any receiving word $i$ and source word $j$, our formulation is
+
+$$
+e_{ij}=f_\theta(x_i,x_j),\qquad
+\alpha_{ij}=\operatorname{softmax}_j(e_{ij}),\qquad
+c_i=\sum_j\alpha_{ij}x_j.
+$$
+
+### Richer Representations
+
+Notice that each embedding is being used for three fundamentally different jobs:
+
+- Expressing what information it needs.
+- Expressing what information it should be matched against.
+- Providing the actual information to another query.
+
+There's no particular reason why the optimal representation for all three jobs should be identical.
+Consider `The brown dog runs quickly.` If we're contextualizing `dog` and want to retrieve its
+color, the query of `dog` might seek descriptive attributes, the key of `brown` might advertise a
+color attribute, and the value of `brown` would supply information about that color.
+
+So instead of directly using the embeddings, we introduce three independently learned linear
+transformations. Using column vectors for the moment:
+
+$$
+q_i=W_Qx_i,\qquad k_i=W_Kx_i,\qquad v_i=W_Vx_i.
+$$
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/attention-qkv.svg"
+    alt="A 128-dimensional word embedding branches through three learned transformations W Q, W K, and W V to produce a query, key, and value. Query: what do I need? Key: how can I be found? Value: what do I provide?"
+    loading="lazy"
+  />
+</figure>
+
+Now that we've projected queries and keys into learned representations, we can also choose a simple
+dot product as our scoring function, since the scoring is captured by the learned matrices:
+
+$$
+e_{ij}=q_i^Tk_j=(W_Qx_i)^T(W_Kx_j)
+=\boxed{x_i^TW_Q^TW_Kx_j}.
+$$
+
+From a linear algebra perspective, we're learning a **bilinear matching function** between two
+embeddings. This is a different scoring choice from the MLP, not an exact replacement for every
+function an MLP could learn. Dot products depend on both direction and magnitude.
+
+Then, just as before,
+
+$$
+\alpha_{ij}=\operatorname{softmax}_j(e_{ij}),\qquad
+c_i=\sum_j\alpha_{ij}v_j.
+$$
+
+The underlying recipe hasn't changed. We've separated the representations used for matching from
+those used for information retrieval.
+
+<details class="note-example">
+<summary>Example 2 · Does attention work both ways?</summary>
+<div class="example-body">
+
+In `The brown dog runs quickly.`, suppose the query of `dog` has a very high dot product with the
+key of `brown`. Must the query of `brown` also have a high dot product with the key of `dog`?
+
+<details class="example-answer">
+<summary>Show answer</summary>
+
+No—the information `dog` wants from `brown` isn't necessarily the information `brown` wants from
+`dog`. We're using different matrices to form queries and keys, so reversing the two words can give
+a different score. In the equation above, $W_Q^TW_K$ need not be symmetric.
+
+Even if the scores were symmetric, the attention weights could still differ, because each query has
+its own softmax denominator.
+
+</details>
+</div>
+</details>
+
+<aside class="note-qa" aria-label="A question I had about keys and values">
+<div class="note-qa-part">
+<p class="note-qa-label">A question I had</p>
+
+Why do we need separate keys and values? If the query for `dog` is looking for attributes, couldn't
+a single representation of `brown` say both “I'm a color attribute” and “the color is brown”?
+
+</div>
+<div class="note-qa-part">
+<p class="note-qa-label">The answer</p>
+
+We don't strictly need them to be separate. Attention can work with the same vector serving as both
+the key and the value. The version we started with did exactly that. The reason is that the optimal
+representation for determining relevance isn't necessarily the optimal representation for
+transferring information.
+
+</div>
+</aside>
+
+### Matrix Form
+
+So far, we've contextualized one word at a time. Unlike an RNN, in the general case, there is no
+sequential dependency between these attention computations so we can compute them all
+simultaneously.
+
+Suppose we have four 128-dimensional word embeddings and project each into 64-dimensional queries,
+keys, and values. *From here on, we will use row vectors*, stacking the embeddings as rows of $X$;
+the projection matrices are correspondingly transposed from the column-vector convention above:
+
+$$
+X\in\mathbb R^{4\times128},\qquad
+W_Q,W_K,W_V\in\mathbb R^{128\times64}.
+$$
+
+We compute all projections and pairwise scores with matrix multiplication:
+
+$$
+Q=XW_Q,\qquad K=XW_K,\qquad V=XW_V,\qquad E=QK^T.
+$$
+
+<details class="note-example">
+<summary>Example 3 · Read the score matrix</summary>
+<div class="example-body">
+
+Given $Q,K\in\mathbb R^{4\times64}$:
+
+- What is the dimensionality of $E=QK^T$?
+- What does an individual element $E_{ij}$ represent?
+- Should we apply softmax across rows or down columns, and why?
+
+<details class="example-answer">
+<summary>Show answer</summary>
+
+$E$ is $4\times4$. Entry $E_{ij}$ is the score between query $i$ and key $j$. Apply softmax across
+each row, so each query gets a distribution over all four sources. Multiplying these weights by $V$
+produces four 64-dimensional context vectors.
+
+</details>
+</div>
+</details>
+
+What we have defined thus far is **self-attention**, where each position of the input retrieves
+information from the same sequence it belongs to. You made it through! :D Let's cover a few more
+useful topics.
+
+### Scaled Dot-Product Attention
+We've now expressed the entire attention operation in terms of matrix multiplications and softmax.
+However, there's one subtle problem with using the dot product as our scoring function: the typical
+magnitude of the scores depends on the dimensionality of our queries and keys.
+
+Recall that the dot product is a sum over $d_k$ coordinate products:
+$$
+e_{ij}=q_i k_j^T
+=\sum_{\ell=1}^{d_k}q_{i,\ell}k_{j,\ell}.
+$$
+
+Suppose, for the sake of understanding how these scores behave at initialization, that the
+individual query and key coordinates are independent, zero-mean, and have unit variance.
+
+Each coordinate product then has:
+$$
+\mathbb E[q_\ell k_\ell]=0,
+$$
+
+$$
+\operatorname{Var}(q_\ell k_\ell)=1.
+$$
+
+Since we're summing $d_k$ independent products, their variances accumulate:
+$$
+\operatorname{Var}(e_{ij})=
+\sum_{\ell=1}^{d_k}1=d_k.
+$$
+
+Consequently, the standard deviation of our attention scores grows with the square root of the
+query/key dimensionality:
+$$
+\sigma_e=\sqrt{d_k}.
+$$
+
+In other words, even if the underlying coordinate distributions remain unchanged, increasing the
+dimensionality of our queries and keys increases the typical magnitude of their dot products.
+
+| Query/key width $d_k$ | Score variance | Score standard deviation |
+| --- | --- | --- |
+| 4 | 4 | 2 |
+| 16 | 16 | 4 |
+| 64 | 64 | 8 |
+| 256 | 256 | 16 |
+| 1024 | 1024 | 32 |
+
+Why is this a problem? Recall that we pass these scores through softmax to obtain our attention
+weights:
+$$
+\alpha_{ij}=
+\frac{\exp(e_{ij})}
+{\sum_\ell\exp(e_{i\ell})}.
+$$
+
+Because softmax exponentiates its inputs, increasing the scale of the scores amplifies their
+relative differences.
+
+As the scores increase in magnitude, softmax produces an increasingly concentrated distribution,
+eventually assigning nearly all the weight to a single key. This is problematic during training. The
+derivative of softmax is:
+$$
+\frac{\partial\alpha_j}{\partial e_m}
+=\alpha_j(\delta_{jm}-\alpha_m).
+$$
+
+When one attention weight approaches $1$ and the remaining weights approach $0$, these derivatives
+approach zero. This means that small changes to the queries and keys have very little effect on the
+resulting attention distribution, making it more difficult for gradient descent to learn better
+attention patterns.
+
+We don't want our attention mechanism to become highly selective simply because we chose
+higher-dimensional embeddings. Since we established that:
+$$
+\operatorname{Var}(e_{ij})=d_k,
+$$
+
+we can compensate for this growth by dividing each score by $\sqrt{d_k}$.
+
+Recall that scaling a random variable by a constant scales its variance by the square of that
+constant:
+$$
+\operatorname{Var}(aX)=a^2\operatorname{Var}(X).
+$$
+
+Therefore:
+$$
+\begin{aligned}
+\operatorname{Var}\left(\frac{e_{ij}}{\sqrt{d_k}}\right)
+&=\frac{1}{d_k}\operatorname{Var}(e_{ij})\\
+&=\frac{d_k}{d_k}\\
+&=1.
+\end{aligned}
+$$
+
+Under our simplifying assumptions, the variance of the scaled attention scores is now independent of
+the query/key dimensionality.
+
+Note - we're not forcing the learned scores to have unit variance throughout training. We're simply
+compensating for the natural growth in score magnitude that arises from summing more coordinate
+products. It's a heuristic adjustment to stabilize training.
+
+For return readers, this is the same variance-accounting principle we encountered with Kaiming
+initialization in ResNets. We can now express the complete attention operation:
+$$
+\boxed{
+\operatorname{Attention}(Q,K,V)
+=\operatorname{softmax}_{\mathrm{row}}
+\left(\frac{QK^T}{\sqrt{d_k}}\right)V
+}
+$$
+
+This is known as scaled dot-product attention, introduced in Attention Is All You Need (Vaswani et
+al., 2017).
+
+<details class="note-example">
+<summary>Example 4 · From scores to context vectors</summary>
+<div class="example-body">
+
+Let two queries search three key/value pairs. We omit scaling in this example to isolate the
+arithmetic, and initially use the same vectors for keys and values:
+
+$$
+Q=\begin{bmatrix}1&0\\0&1\end{bmatrix},\qquad
+K=V=\begin{bmatrix}2&0\\0&3\\1&1\end{bmatrix}.
+$$
+
+Compute $QK^\top$, apply softmax across each row, and find the first output vector. How many output
+vectors are there? If we change only $V$, do the weights change?
+
+<details class="example-answer">
+<summary>Show answer</summary>
+
+Matrix multiplication performs all six comparisons at once:
+
+$$
+QK^\top=\begin{bmatrix}2&0&1\\0&3&1\end{bmatrix},\qquad
+A\approx\begin{bmatrix}0.665&0.090&0.245\\0.042&0.844&0.114\end{bmatrix}.
+$$
+
+The first query retrieves
+
+$$
+o_1\approx0.665[2,0]+0.090[0,3]+0.245[1,1]=[1.575,0.515].
+$$
+
+$O=AV$ has two rows, one per query. Changing only the values leaves $A$ unchanged, because matching
+depends on queries and keys. It changes the output wherever those values receive weight. For
+example, with weights $[0.7,0.2,0.1]$ and values $[10,0]$, $[0,10]$, $[2,2]$, the blend is
+$[7.2,2.2]$: keys choose the weights; values supply the information.
+
+</details>
+</div>
+</details>
+
+## Self-Attention vs. Cross-Attention
+
+Thus far, we've used attention to contextualize each token in a sequence using information from
+other tokens in that same sequence. We call this self-attention, because the queries, keys, and
+values all originate from the same input $X$:
+
+$$
+Q=XW_Q,\qquad K=XW_K,\qquad V=XW_V.
+$$
+
+However, recall our more general interpretation of attention: a query expresses what information we
+are looking for, keys determine how relevant the available information is, and values provide the
+actual information we retrieve.
+
+There's no fundamental reason why the queries need to originate from the same collection of
+representations as the keys and values.
+
+Consider the problem of image captioning, where we want to generate a textual description of an
+image. Suppose a CNN has encoded the image into a collection of feature vectors, each representing
+information about a particular spatial region of the image. Meanwhile, our text decoder maintains a
+sequence of token representations.
+
+As we're generating the caption `A brown dog is ...`, we'd like the text decoder to retrieve
+relevant visual information from the image to help determine what the dog is doing. We can use the
+text representations to query the image features.
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/cross-attention-sources.svg"
+    alt="Text representations A, brown, dog, and is supply four queries. Six spatial image features supply keys and values. All queries can match all image keys; two connections from the fourth query are highlighted."
+    loading="lazy"
+  />
+</figure>
+
+This is called **cross-attention** - we contextualize representations from one collection using
+information contained in another.
+
+### Formulating Cross-Attention
+
+Suppose we have two collections of representations:
+
+$$
+X\in\mathbb R^{n\times d_x},\qquad
+Y\in\mathbb R^{m\times d_y},
+$$
+
+where:
+
+- $X$ contains $n$ text representations, each of dimensionality $d_x$.
+- $Y$ contains $m$ image features, each of dimensionality $d_y$.
+
+Since we want to enrich the text representations using visual information, we construct our queries
+from $X$, but our keys and values from $Y$:
+
+$$
+Q=XW_Q,\qquad K=YW_K,\qquad V=YW_V.
+$$
+
+Importantly, our original representations don't even need to have the same dimensionality. The
+learned projection matrices map the text queries and image keys into a common space in which we can
+measure their compatibility:
+
+$$
+W_Q\in\mathbb R^{d_x\times d_k},
+$$
+
+$$
+W_K\in\mathbb R^{d_y\times d_k},
+$$
+
+$$
+W_V\in\mathbb R^{d_y\times d_v}.
+$$
+
+Consequently,
+
+$$
+Q\in\mathbb R^{n\times d_k},\quad
+K\in\mathbb R^{m\times d_k},\quad
+V\in\mathbb R^{m\times d_v}.
+$$
+
+Nothing about the attention operation itself needs to change, we can compute it exactly as before!
+
+$$
+A=\operatorname{softmax}_{\mathrm{row}}
+\left(\frac{QK^T}{\sqrt{d_k}}\right),
+$$
+
+$$
+O=AV.
+$$
+
+### Which Representations Are We Contextualizing?
+
+Notice that our attention matrix is no longer necessarily square:
+
+$$
+\underbrace{Q}_{n\times d_k}
+\underbrace{K^T}_{d_k\times m}
+\quad\longrightarrow\quad
+\underbrace{A}_{n\times m}.
+$$
+
+Each row corresponds to a text query, and each column corresponds to an image feature. Entry
+$A_{ij}$ determines how much information text position $i$ retrieves from image region $j$.
+
+We then multiply by the value matrix:
+
+$$
+\underbrace{A}_{n\times m}
+\underbrace{V}_{m\times d_v}
+=
+\underbrace{O}_{n\times d_v}.
+$$
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/cross-attention-weights.svg"
+    alt="A four-by-six attention matrix with rows A, brown, dog, and is and columns for image regions 1 through 6. Every row sums to one and produces its own context vector o1 through o4 by weighting the image values."
+    loading="lazy"
+  />
+</figure>
+
+Regardless of how many image features we have, we produce exactly one context vector for each text
+query. The queries determine which representations receive context, while the keys and values
+determine where that context comes from, exactly as we agreed upon earlier :)
+
+Cross-attention is therefore directional. If we reversed our formulation, using image features as
+queries and text representations as keys and values, we would instead be contextualizing each image
+region with linguistic information.
+
+### Comparing the Two
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/attention-source-comparison.svg"
+    alt="Self-attention takes queries, keys, and values from X and retrieves context from X. Cross-attention takes queries from X and keys and values from Y, retrieving context from Y for positions in X."
+    loading="lazy"
+  />
+</figure>
+
+| | Self-attention | Cross-attention |
+| --- | --- | --- |
+| Query source | $X$ | $X$ |
+| Key and value source | $X$ | $Y$ |
+| Attention matrix | $n\times n$ | $n\times m$ |
+| Output | $n\times d_v$ | $n\times d_v$ |
+| Representations receiving context | Positions in $X$ | Positions in $X$ |
+| Source of contextual information | $X$ | $Y$ |
+
+Interestingly, the original RNN-based attention mechanism with which we started this note was
+already a form of cross-attention! The decoder state served as the query, while the encoder states
+provided the information to match against and retrieve. We simply used an MLP rather than a scaled
+dot product to compute the alignment scores.
+
+This is what makes attention such a general-purpose architectural primitive: it provides a learned,
+differentiable mechanism for exchanging information between arbitrary collections of
+representations. These representations don't even need to belong to the same modality.
+
+## Parallel Attention and Sequential Generation
+
+One important difference between attention and an RNN is that attention doesn't inherently require
+us to process a sequence one token at a time. Recall the RNN recurrence:
+
+$$
+h_t=f_\theta(x_t,h_{t-1}).
+$$
+
+We can't compute $h_t$ until we have $h_{t-1}$. Even when the entire input sequence is available,
+the architecture makes us work through its positions in order.
+
+With self-attention, we instead compute queries, keys, and values from the layer's input:
+
+$$
+Q=XW_Q,\qquad K=XW_K,\qquad V=XW_V.
+$$
+
+Each query retrieves information from those keys and values independently. Computing the context
+vector at one position doesn't require the context vector at the preceding position within the same
+layer. That's why we can calculate all outputs together:
+
+$$
+O=\operatorname{softmax}_{\mathrm{row}}\left(\frac{QK^T}{\sqrt{d_k}}\right)V.
+$$
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/attention-parallelism.svg"
+    alt="An RNN computes h1, then h2, then h3, then h4 along a recurrent chain. Self-attention forms a shared bank of keys and values from the layer input, then computes each query's output independently of the other outputs."
+    loading="lazy"
+  />
+
+</figure>
+
+But this raises a question: if attention can process all positions together, how do we use it to
+generate text one token at a time?
+
+Consider `The red cup is empty.` For simplicity, treat each word and the punctuation mark as a
+single token. One sentence gives us five next-token prediction problems:
+
+| Input context | Prediction target |
+| --- | --- |
+| `The` | `red` |
+| `The red` | `cup` |
+| `The red cup` | `is` |
+| `The red cup is` | `empty` |
+| `The red cup is empty` | `.` |
+
+We'd like to compute all five predictions in one forward pass. Feeding in the five tokens
+`The red cup is empty` gives us five query positions and five output vectors. A prediction layer can
+use each output to predict the corresponding next token.
+
+There's a catch, however: unrestricted attention lets `red` look directly at `cup` - the token we're
+asking it to predict. The model could learn to read the answer from its input.
+
+To prevent this leakage, the representation at position $i$, used to predict token $i+1$, may only
+retrieve information from positions $j\leq i$. This is **causal attention**: a position can see
+itself and its past, but not its future.
+
+<figure>
+  <img
+    src="/notes/reinforcement-learning/attention-causal-visibility.svg"
+    alt="Two five-by-five visibility matrices for The red cup is empty. Unrestricted attention permits every query-key pair. Causal attention permits only keys at or before each query position, forming a lower triangle. Rows are queries and columns are keys."
+    loading="lazy"
+  />
+
+</figure>
+
+Now suppose our prompt is just `The red cup`. We compute representations for these three tokens and
+use the final one, corresponding to `cup`, to predict the next token.
+
+If we select `is` from the predicted distribution, we append it and predict again. Unlike training,
+we don't have the rest of the sentence available in advance.
+
+<AttentionGeneration />
+
+This is **autoregressive generation**, where we predict one token from the available prefix, append
+the selected token, and using the extended prefix to predict the next. Generation is sequential
+because each prediction depends on the tokens selected so far.
+
+We'll connect this to a language model in the upcoming Transformer note.
+
+### Implementing Attention Masks
+
+During training, how do we make the forbidden attention weights exactly zero? Let's start with our
+scaled scores:
+
+$$
+S=\frac{QK^T}{\sqrt{d_k}},\qquad
+A=\operatorname{softmax}_{\mathrm{row}}(S).
+$$
+
+We could zero out forbidden weights after softmax, but then the remaining weights would no longer
+sum to one unless we explicitly renormalized them. It's simpler to mask the scores before softmax.
+
+For causal attention, define
+
+$$
+M_{ij}=\begin{cases}
+0,&j\leq i,\\
+-\infty,&j>i.
+\end{cases}
+$$
+
+With four tokens, this gives
+
+$$
+M=\begin{bmatrix}
+0&-\infty&-\infty&-\infty\\
+0&0&-\infty&-\infty\\
+0&0&0&-\infty\\
+0&0&0&0
+\end{bmatrix},\qquad
+A=\operatorname{softmax}_{\mathrm{row}}(S+M).
+$$
+
+Because $\exp(-\infty)=0$, a forbidden position contributes neither to the numerator nor to the
+softmax denominator. The allowed positions automatically receive weights summing to one.
+
+As an example, suppose a query has scaled scores $s_i=[1,2,3,4]$, but can only attend to the first
+two positions. Adding its mask gives
+
+$$
+s_i+m_i=[1,2,-\infty,-\infty].
+$$
+
+Softmax then produces
+
+$$
+\alpha_i=\left[\frac{e^1}{e^1+e^2},\frac{e^2}{e^1+e^2},0,0\right]
+\approx[0.269,0.731,0,0].
+$$
+
+Putting it all together:
+
+$$
+\boxed{O=\operatorname{softmax}_{\mathrm{row}}\left(\frac{QK^T}{\sqrt{d_k}}+M\right)V}
+$$
+
+You made it! Thanks for reading!
+
+## References
+
+- Sutskever, Vinyals, & Le, [Sequence to Sequence Learning with Neural
+  Networks](https://arxiv.org/abs/1409.3215) (NeurIPS 2014). Establishes encoder–decoder RNN
+  translation through a single fixed-dimensional context vector.
+- Bahdanau, Cho, & Bengio, [Neural Machine Translation by Jointly Learning to Align and
+  Translate](https://arxiv.org/abs/1409.0473) (ICLR 2015, arXiv Sep 2014). Replaces the fixed
+  context bottleneck with a dynamic weighted sum over all encoder states at every decoding step.
+- Xu et al., [Show, Attend and Tell: Neural Image Caption Generation with Visual
+  Attention](https://arxiv.org/abs/1502.03044) (ICML 2015). Applies soft and hard attention directly
+  over 2D spatial grids of convolutional features.
+- Vaswani et al., [Attention Is All You Need](https://arxiv.org/abs/1706.03762) (NeurIPS 2017).
+  Abstracts attention into scaled dot-product query-key-value cross-attention and self-attention
+  layers.
+- Erdem, [Introduction to Attention
+  Mechanism](https://erdem.pl/2021/05/introduction-to-attention-mechanism/) (2021). Interactive
+  visual walkthrough from recurrent sequence-to-sequence attention to standalone self-attention.
+- Dao, Fu, Ermon, Rudra, & Ré, [FlashAttention: Fast and Memory-Efficient Exact Attention with
+  IO-Awareness](https://arxiv.org/abs/2205.14135) (NeurIPS 2022). Computes exact scaled dot-product
+  attention in $O(n)$ HBM memory by tiling online softmax in SRAM.

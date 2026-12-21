@@ -1,0 +1,27 @@
+\documentclass[border=12pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta}
+\tikzset{
+  box/.style={draw=gray,fill=gray!7,rounded corners=3pt,minimum width=20mm,minimum height=9mm,font=\small,align=center,inner sep=4pt},
+  arr/.style={-{Latex[length=1.8mm]},line width=.8pt},
+  label/.style={font=\small,text=gray,align=center}
+}
+\begin{document}
+\begin{tikzpicture}
+\node[font=\small\bfseries,anchor=west] at (-1.1,2.4) {RNN};
+\foreach \i in {1,...,4} {
+  \node[box] (x\i) at ({(\i-1)*3.1},1.35) {$x_\i$};
+  \node[box,draw=purple,fill=purple!10] (h\i) at ({(\i-1)*3.1},0) {$h_\i$};
+  \draw[arr,gray] (x\i.south) -- (h\i.north);
+}
+\foreach \i/\j in {1/2,2/3,3/4} {\draw[arr,purple] (h\i.east) -- (h\j.west);}
+\draw[gray!30] (-1.1,-.95) -- (10.4,-.95);
+\node[font=\small\bfseries,anchor=west] at (-1.1,-1.7) {Self-attention};
+\node[box,minimum width=113mm,minimum height=12mm] (bank) at (4.65,-2.8) {Layer input $X$ supplies $Q$, $K$, and $V$};
+\foreach \i in {1,...,4} {
+  \node[box,draw=green,fill=green!10,minimum height=13mm] (o\i) at ({(\i-1)*3.1},-4.5) {Query $q_\i$\\[2pt]Context $o_\i$};
+  \draw[arr,green] (o\i.north |- bank.south) -- (o\i.north);
+}
+\end{tikzpicture}
+\end{document}

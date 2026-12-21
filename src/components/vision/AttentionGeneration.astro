@@ -1,0 +1,66 @@
+---
+const tokens = ['The', 'red', 'cup', 'is', 'empty', '.'];
+---
+<figure class="generation viz" data-generation aria-label="Autoregressive generation walkthrough">
+  <div class="heading"><strong>Autoregressive generation</strong><span data-step>Step 1 of 3</span></div>
+  <p class="label">Available input tokens</p>
+  <div class="tokens" aria-label="Available prefix">
+    {tokens.map((token, i) => <span class:list={['token', {generated:i >= 3}]} data-token hidden={i >= 3}>{token}</span>)}
+  </div>
+  <div class="flow" aria-hidden="true">↓</div>
+  <div class="model"><strong>Causal sequence model</strong></div>
+  <div class="flow" aria-hidden="true">↓</div>
+  <div class="prediction" aria-live="polite" aria-atomic="true" data-prediction>Next token selected: <strong>is</strong></div>
+  <div class="actions">
+    <button type="button" data-reset disabled>Reset</button>
+    <button type="button" data-append>Append predicted token</button>
+  </div>
+
+</figure>
+<script>
+  for (const root of document.querySelectorAll<HTMLElement>('[data-generation]')) {
+    const tokens = [...root.querySelectorAll<HTMLElement>('[data-token]')];
+    const next = root.querySelector<HTMLElement>('[data-prediction]')!;
+    const stepLabel = root.querySelector<HTMLElement>('[data-step]')!;
+    const append = root.querySelector<HTMLButtonElement>('[data-append]')!;
+    const reset = root.querySelector<HTMLButtonElement>('[data-reset]')!;
+    let added = 0;
+    const render = () => {
+      tokens.forEach((token, i) => { token.hidden = i >= 3 + added; });
+      next.replaceChildren();
+      if (added === 3) {
+        stepLabel.textContent = 'Complete';
+        next.textContent = 'The red cup is empty. — example complete';
+      } else {
+        stepLabel.textContent = `Step ${added + 1} of 3`;
+        const word = document.createElement('strong');
+        word.textContent = tokens[3 + added].textContent;
+        next.append('Next token selected: ', word);
+      }
+      append.disabled = added === 3;
+      reset.disabled = added === 0;
+    };
+    append.addEventListener('click', () => { if (added < 3) { added++; render(); } });
+    reset.addEventListener('click', () => { added = 0; render(); });
+  }
+</script>
+<style>
+  .generation { font-family: var(--sans); }
+  .heading { display:flex; justify-content:space-between; flex-wrap:wrap; gap:.5rem; font-size:.85rem; }
+  .heading span, .label { color:var(--muted); font-size:.78rem; }
+  .label { margin:1.25rem 0 .6rem; }
+  .tokens { display:flex; flex-wrap:wrap; gap:.5rem; min-height:2.5rem; }
+  .token { padding:.35rem .85rem; border:1px solid var(--line); border-radius:7px; background:var(--bg); font-family:var(--mono); }
+  .token.generated { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,var(--surface)); }
+  .token[hidden] { display:none; }
+  .flow { text-align:center; color:var(--muted); margin:.4rem 0; }
+  .model { display:flex; flex-direction:column; align-items:center; gap:.2rem; padding:1rem; border:1px solid var(--line); border-radius:9px; background:var(--bg); font-size:.88rem; }
+  .model span { color:var(--muted); font-size:.8rem; }
+  .prediction { text-align:center; min-height:2rem; font-size:.9rem; }
+  .prediction :global(strong) { color:var(--link); }
+  .actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:.5rem; margin:1rem 0; }
+  button { padding:.45rem .8rem; border:1px solid var(--line); border-radius:7px; background:var(--surface); color:var(--fg); font:inherit; font-size:.8rem; cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--accent); }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+  button:disabled { opacity:.45; cursor:default; }
+</style>

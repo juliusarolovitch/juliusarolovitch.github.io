@@ -1,0 +1,41 @@
+\documentclass[border=12pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta}
+\tikzset{
+  box/.style={draw=gray,fill=gray!8,rounded corners=3pt,line width=.75pt,align=center,minimum height=10mm,font=\small,inner sep=5pt},
+  sourcex/.style={box,draw=purple,fill=purple!10},
+  sourcey/.style={box,draw=green,fill=green!10},
+  arr/.style={-{Latex[length=1.7mm]},line width=.8pt},
+  caption/.style={font=\small,text=gray,align=center}
+}
+\begin{document}
+\begin{tikzpicture}
+\node[font=\small\bfseries] at (0,1.1) {Self-attention};
+\node[font=\small\bfseries] at (7.4,1.1) {Cross-attention};
+\node[sourcex,minimum width=54mm] (sx) at (0,0) {Input $X$};
+\node[sourcex,minimum width=15mm] (cx) at (5.4,0) {$X$};
+\node[sourcey,minimum width=34mm] (cy) at (8.4,0) {$Y$};
+\foreach \name/\pos in {Q/-2,K/0,V/2} {
+  \node[sourcex,minimum width=15mm] (s\name) at (\pos,-1.7) {$\name$};
+  \draw[arr,draw=purple] (sx.south) -- (s\name.north);
+}
+\node[sourcex,minimum width=15mm] (cQ) at (5.4,-1.7) {$Q$};
+\node[sourcey,minimum width=15mm] (cK) at (7.4,-1.7) {$K$};
+\node[sourcey,minimum width=15mm] (cV) at (9.4,-1.7) {$V$};
+\draw[arr,draw=purple] (cx.south) -- (cQ.north);
+\draw[arr,draw=green] (cy.south) -- (cK.north);
+\draw[arr,draw=green] (cy.south) -- (cV.north);
+\node[box,minimum width=54mm] (sa) at (0,-3.3) {Attention};
+\node[box,minimum width=54mm] (ca) at (7.4,-3.3) {Attention};
+\foreach \name/\pos in {Q/-2,K/0,V/2} {
+  \draw[arr,draw=gray] (s\name.south) -- ([xshift=\pos cm]sa.north);
+  \draw[arr,draw=gray] (c\name.south) -- ([xshift=\pos cm]ca.north);
+}
+\node (so) at (0,-4.65) {Context from $X$};
+\node (co) at (7.4,-4.65) {Context from $Y$};
+\draw[arr,draw=gray] (sa.south) -- (so.north);
+\draw[arr,draw=gray] (ca.south) -- (co.north);
+\draw[gray!35,dashed] (3.7,1.35) -- (3.7,-6);
+\end{tikzpicture}
+\end{document}
