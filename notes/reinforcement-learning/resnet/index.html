@@ -20,9 +20,8 @@ standard image-classification benchmark, a 56-layer network had higher training 
 20-layer network. They observed the same pattern on the larger ImageNet benchmark with 34-layer and
 18-layer networks.</p>
 <p>The surprising part was that the deeper networks performed worse on the examples they were trained
-on. That optimization failure - and their remarkably simple fix — produced <em>ResNet</em>, unlocking
-networks hundreds of layers deep and introducing the residual stream that underpins modern
-transformers.</p>
+on. That optimization failure - and their simple fix — produced <em>ResNet</em>, unlocking networks
+hundreds of layers deep and introducing the residual stream that underpins modern transformers.</p>
 <h2 id="the-degradation-problem">The Degradation Problem</h2>
 <p>He et al. called this reversal the <em>degradation problem</em> where, past roughly 20 layers, stacking
 more plain convolutional layers makes both training error and test error worse. Let’s take a look at
