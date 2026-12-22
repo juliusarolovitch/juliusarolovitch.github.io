@@ -205,7 +205,7 @@ I also built and launched a moored weather balloon setup carrying the module. We
 <figcaption><strong>Figure 7.</strong> Me with the balloon and suspended module during the launch.</figcaption>
 </figure>
 
-Weather got in the way, and we were unable to extract useful navigation results from the flight. The quantitative results above therefore come from the ground tests. Still, I had a ton of fun building the setup and getting it airborne. I also got to work through the FAA Part 101 paperwork and NOTAM coordination for the flight—a part of the project that took me well beyond the camera and estimator code. The FAA describes that notification process in its [guidance for moored balloon operations](https://www.faa.gov/air_traffic/publications/atpubs/foa_html/chap19_section_5.html).
+Weather got in the way, and we were unable to extract useful navigation results from the flight. The quantitative results above therefore come from the ground tests. Still, I had a ton of fun building the setup and getting it airborne. I also got to work through the FAA Part 101 paperwork and NOTAM coordination for the flight.
 
 <figure id="fig:balloon-field-test" class="photo-pair">
 <figure>
