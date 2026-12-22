@@ -122,7 +122,11 @@ Collections are triggered by allocations, inside whichever thread happens to all
 object. The thresholds come from `gc.get_threshold()`, which defaults to `(700, 10, 10)`.
 
 <figure>
-<img src="/notes/python-internals/gc-trigger.svg" alt="Flowchart of the rule that decides which generation to collect after an allocation" loading="lazy" />
+<img
+  src="/notes/python-internals/gc-trigger.svg"
+  alt="Flowchart of the rule that decides which generation to collect after an allocation"
+  loading="lazy"
+/>
 <figcaption>The check that runs on every tracked allocation. The generation-2 test counts
 generation-1 passes since the last full pass.</figcaption>
 </figure>
@@ -171,7 +175,11 @@ on thread 2, wait until it ends.
 **permanent** generation that collections never scan.
 
 <figure>
-<img src="/notes/python-internals/gc-freeze.svg" alt="Generations before and after gc.freeze(): the startup heap moves to a permanent generation that is never scanned" loading="lazy" />
+<img
+  src="/notes/python-internals/gc-freeze.svg"
+  alt="Generations before and after gc.freeze(): the startup heap moves to a permanent generation that is never scanned"
+  loading="lazy"
+/>
 <figcaption>Freezing at the end of startup takes the startup heap out of every later full
 pass.</figcaption>
 </figure>

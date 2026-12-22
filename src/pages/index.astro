@@ -5,7 +5,7 @@ import SlamField from '../components/SlamField.astro';
 import ProjectList from '../components/ProjectList.astro';
 import WorldMap from '../components/WorldMap.astro';
 import { site } from '../site';
-import { byOrder, topicOf, topicLabel } from '../lib/notes';
+import { byOrder, byTopic, topicOf, topicLabel } from '../lib/notes';
 
 const trips = (await getCollection('travel', (p) => !p.data.draft)).sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf());
 
@@ -13,7 +13,7 @@ const projects = (await getCollection('projects', (p) => p.data.featured)).sort(
 const notes = await getCollection('notes', (n) => !n.data.draft && !n.data.hidden);
 const groups = new Map<string, typeof notes>();
 for (const note of notes) groups.set(topicOf(note), [...(groups.get(topicOf(note)) ?? []), note]);
-const topics = [...groups.keys()].sort();
+const topics = [...groups.keys()].sort(byTopic);
 const initials = site.name
   .split(' ')
   .map((w) => w[0])

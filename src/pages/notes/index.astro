@@ -1,12 +1,12 @@
 ---
 import { getCollection } from 'astro:content';
 import Base from '../../layouts/Base.astro';
-import { byOrder, topicLabel, topicOf } from '../../lib/notes';
+import { byOrder, byTopic, topicLabel, topicOf } from '../../lib/notes';
 
 const notes = await getCollection('notes', (n) => !n.data.draft);
 const groups = new Map<string, typeof notes>();
 for (const n of notes) groups.set(topicOf(n), [...(groups.get(topicOf(n)) ?? []), n]);
-const topics = [...groups.keys()].sort();
+const topics = [...groups.keys()].sort(byTopic);
 const isSecret = (t: string) => groups.get(t)!.every((n) => n.data.hidden);
 let topicNum = 0;
 ---

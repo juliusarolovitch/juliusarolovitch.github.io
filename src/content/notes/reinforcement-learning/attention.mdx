@@ -108,7 +108,7 @@ error without explicit labels—cool :D!
 ### Generalizing Attention
 
 Thus far, we've applied attention to an encoder–decoder problem. But attention is a more general
-concept:
+concept, where we have:
 1. a vector expressing our current information needs
 2. a collection of vectors containing potentially useful information
 3. a mechanism for determining relevance
@@ -206,8 +206,8 @@ e_{ij}=q_i^Tk_j=(W_Qx_i)^T(W_Kx_j)
 $$
 
 From a linear algebra perspective, we're learning a **bilinear matching function** between two
-embeddings. This is a different scoring choice from the MLP, not an exact replacement for every
-function an MLP could learn. Dot products depend on both direction and magnitude.
+embeddings. It doesn't replace the scoring expressiveness an MLP could achieve, but is simply a
+different scoring choice.
 
 Then, just as before,
 
@@ -600,15 +600,6 @@ region with linguistic information.
     loading="lazy"
   />
 </figure>
-
-| | Self-attention | Cross-attention |
-| --- | --- | --- |
-| Query source | $X$ | $X$ |
-| Key and value source | $X$ | $Y$ |
-| Attention matrix | $n\times n$ | $n\times m$ |
-| Output | $n\times d_v$ | $n\times d_v$ |
-| Representations receiving context | Positions in $X$ | Positions in $X$ |
-| Source of contextual information | $X$ | $Y$ |
 
 Interestingly, the original RNN-based attention mechanism with which we started this note was
 already a form of cross-attention! The decoder state served as the query, while the encoder states

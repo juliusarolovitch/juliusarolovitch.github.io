@@ -54,6 +54,9 @@ export default defineConfig({
   site: 'https://juliusarolovitch.github.io',
   redirects: {
     '/notes/reinforcement-learning/dreamer/': '/notes/reinforcement-learning/dreamer-v3/',
+    '/notes/optimal-control/optimal-control-problem/': '/notes/control/optimal-control-problem/',
+    '/notes/optimal-control/mppi/': '/notes/control/mppi/',
+    '/notes/python-internals/cpython-garbage-collector/': '/notes/miscellaneous/cpython-garbage-collector/',
   },
   markdown: {
     processor: unified({ remarkPlugins: [remarkMath], rehypePlugins: [rehypeCaptionMath, rehypeDarkFigures, rehypeKatex] }),
