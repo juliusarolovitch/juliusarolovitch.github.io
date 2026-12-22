@@ -1,6 +1,6 @@
-<figure class="kernel-workbench" data-kernel-explorer>
-  <div class="figure-heading">
-    <span>Spatial Filter Playground</span>
+<figure class="kernel-workbench viz" data-kernel-explorer aria-label="Spatial Filter Playground">
+  <div class="fig-head">
+    <strong>Spatial Filter Playground</strong>
   </div>
 
   <div class="workbench-controls">
@@ -31,22 +31,25 @@
       </div>
     </div>
 
-    <div class="row sliders-and-matrix">
+    <div class="sliders-and-matrix">
       <div class="sliders-col">
         <label class="slider-row">
-          <span>Sensor noise σ</span>
+          <span data-lbl-noise>Sensor noise</span>
           <output data-noise-out>0.06</output>
           <input type="range" min="0" max="0.30" step="0.01" value="0.06" data-noise />
         </label>
         <label class="slider-row">
-          <span>Scanline row y</span>
+          <span data-lbl-scan>Scanline row</span>
           <output data-scan-out>48</output>
           <input type="range" min="4" max="91" step="1" value="48" data-scan />
         </label>
       </div>
 
       <div class="matrix-editor">
-        <span class="ctl-label">Editable 3×3 weights</span>
+        <div class="matrix-head">
+          <span class="ctl-label" data-lbl-k>Kernel</span>
+          <span class="scale-tag" data-scale-tag></span>
+        </div>
         <div class="k-inputs" data-k-inputs>
           <input type="number" step="0.5" value="-1" aria-label="Kernel row 1 col 1" />
           <input type="number" step="0.5" value="0" aria-label="Kernel row 1 col 2" />
@@ -55,7 +58,7 @@
           <input type="number" step="0.5" value="0" aria-label="Kernel row 2 col 2" />
           <input type="number" step="0.5" value="2" aria-label="Kernel row 2 col 3" />
           <input type="number" step="0.5" value="-1" aria-label="Kernel row 3 col 1" />
-          <input type="number" step="0.5" value="0" aria-label="Kernel row 3 col 3" />
+          <input type="number" step="0.5" value="0" aria-label="Kernel row 3 col 2" />
           <input type="number" step="0.5" value="1" aria-label="Kernel row 3 col 3" />
         </div>
       </div>
@@ -64,36 +67,49 @@
 
   <div class="canvases-row">
     <div class="img-panel">
-      <p class="panel-cap">Input image X</p>
+      <p class="panel-cap" data-cap-in>Input X</p>
       <canvas width="240" height="240" data-in-canvas role="img" aria-label="Noisy input scene"></canvas>
     </div>
     <div class="img-panel">
-      <p class="panel-cap">Output Y = X ⋆ K</p>
+      <p class="panel-cap" data-cap-out>Output Y = X ⋆ K</p>
       <canvas width="240" height="240" data-out-canvas role="img" aria-label="Filtered output feature map"></canvas>
+      <div class="cbar" aria-hidden="true">
+        <span>−1</span>
+        <span class="cbar-track"></span>
+        <span>0</span>
+        <span class="cbar-track pos"></span>
+        <span>+1</span>
+      </div>
     </div>
   </div>
 
   <div class="scanline-wrap">
-    <p class="panel-cap">1D intensity slice along dashed scanline</p>
+    <div class="scanline-head">
+      <p class="panel-cap">Scanline intensity profile</p>
+      <div class="legend">
+        <span class="leg-item"><i class="swatch in"></i><span data-leg-in>X</span></span>
+        <span class="leg-item"><i class="swatch out"></i><span data-leg-out>Y</span></span>
+      </div>
+    </div>
     <canvas data-profile-canvas role="img" aria-label="1D scanline comparison of input and filtered output"></canvas>
   </div>
 </figure>
 
 <script>
-  import { fitCanvas, redrawOn, theme } from '../../lib/viz';
+  import { fitCanvas, redrawOn, setStatus, theme } from '../../lib/viz';
 
   const N = 96;
 
-  type Preset = { weights: number[]; scale: number; isGradMag?: boolean };
+  type Preset = { weights: number[]; scale: number; scaleTex: string; isGradMag?: boolean };
   const PRESETS: Record<string, Preset> = {
-    sobelX: { weights: [-1, 0, 1, -2, 0, 2, -1, 0, 1], scale: 0.25 },
-    sobelY: { weights: [-1, -2, -1, 0, 0, 0, 1, 2, 1], scale: 0.25 },
-    gradMag: { weights: [-1, 0, 1, -2, 0, 2, -1, 0, 1], scale: 0.25, isGradMag: true },
-    gaussian: { weights: [1, 2, 1, 2, 4, 2, 1, 2, 1], scale: 1 / 16 },
-    box: { weights: [1, 1, 1, 1, 1, 1, 1, 1, 1], scale: 1 / 9 },
-    laplacian: { weights: [0, 1, 0, 1, -4, 1, 0, 1, 0], scale: 1 },
-    sharpen: { weights: [0, -1, 0, -1, 5, -1, 0, -1, 0], scale: 1 },
-    identity: { weights: [0, 0, 0, 0, 1, 0, 0, 0, 0], scale: 1 },
+    sobelX: { weights: [-1, 0, 1, -2, 0, 2, -1, 0, 1], scale: 0.25, scaleTex: '$\\times\\tfrac{1}{4}$' },
+    sobelY: { weights: [-1, -2, -1, 0, 0, 0, 1, 2, 1], scale: 0.25, scaleTex: '$\\times\\tfrac{1}{4}$' },
+    gradMag: { weights: [-1, 0, 1, -2, 0, 2, -1, 0, 1], scale: 0.25, scaleTex: '$\\sqrt{G_x^2 + G_y^2}$', isGradMag: true },
+    gaussian: { weights: [1, 2, 1, 2, 4, 2, 1, 2, 1], scale: 1 / 16, scaleTex: '$\\times\\tfrac{1}{16}$' },
+    box: { weights: [1, 1, 1, 1, 1, 1, 1, 1, 1], scale: 1 / 9, scaleTex: '$\\times\\tfrac{1}{9}$' },
+    laplacian: { weights: [0, 1, 0, 1, -4, 1, 0, 1, 0], scale: 1, scaleTex: '' },
+    sharpen: { weights: [0, -1, 0, -1, 5, -1, 0, -1, 0], scale: 1, scaleTex: '' },
+    identity: { weights: [0, 0, 0, 0, 1, 0, 0, 0, 0], scale: 1, scaleTex: '' },
   };
 
   // Deterministic pseudo-random Gaussian noise buffer
@@ -114,7 +130,6 @@
       for (let x = 0; x < N; x++) {
         let v = 0.16;
         if (kind === 'pad') {
-          // Subtle tarmac texture + circular helipad ring + crisp 'H' marker
           v = 0.18 + 0.04 * Math.sin(x * 0.25) * Math.cos(y * 0.25);
           const dx = x - 48;
           const dy = y - 48;
@@ -126,22 +141,18 @@
           const inCrossBar = x >= 33 && x <= 63 && y >= 45 && y <= 51;
           if (inLeftBar || inRightBar || inCrossBar) v = 0.94;
         } else if (kind === 'shapes') {
-          // Smooth horizontal ramp + bright square + circle + thin diagonal bar
           v = 0.1 + 0.25 * (x / N);
           if (x >= 14 && x <= 40 && y >= 16 && y <= 44) v = 0.88;
           if (Math.hypot(x - 68, y - 34) <= 15) v = 0.92;
           if (y >= 62 && y <= 82 && x >= 16 && x <= 80) {
-            v = ((Math.floor((x - 16) / 8) % 2) === 0) ? 0.86 : 0.15;
+            v = Math.floor((x - 16) / 8) % 2 === 0 ? 0.86 : 0.15;
           }
         } else {
-          // Horizon + vertical poles + landing structure
           const horizonY = 44 + Math.round(0.08 * (x - 48));
           v = y < horizonY ? 0.78 - 0.18 * (y / 48) : 0.22 + 0.12 * ((y - horizonY) / 52);
-          // Sun disc
           if (Math.hypot(x - 74, y - 20) <= 8) v = 0.98;
-          // Vertical obstacle poles
           if ((x >= 22 && x <= 25 && y >= 20 && y <= 76) || (x >= 50 && x <= 54 && y >= 28 && y <= 82)) {
-            v = 0.10;
+            v = 0.1;
           }
         }
         img[y * N + x] = v;
@@ -176,7 +187,16 @@
     const scanSlider = root.querySelector<HTMLInputElement>('[data-scan]')!;
     const noiseOut = root.querySelector<HTMLOutputElement>('[data-noise-out]')!;
     const scanOut = root.querySelector<HTMLOutputElement>('[data-scan-out]')!;
+    const capOut = root.querySelector<HTMLElement>('[data-cap-out]')!;
+    const scaleTag = root.querySelector<HTMLElement>('[data-scale-tag]')!;
     const kInputs = [...root.querySelectorAll<HTMLInputElement>('[data-k-inputs] input')];
+
+    setStatus(root.querySelector<HTMLElement>('[data-lbl-noise]')!, 'Sensor noise $\\sigma$');
+    setStatus(root.querySelector<HTMLElement>('[data-lbl-scan]')!, 'Scanline row $y$');
+    setStatus(root.querySelector<HTMLElement>('[data-lbl-k]')!, 'Kernel $K$');
+    setStatus(root.querySelector<HTMLElement>('[data-cap-in]')!, 'Input $X$');
+    setStatus(root.querySelector<HTMLElement>('[data-leg-in]')!, 'Input $X$');
+    setStatus(root.querySelector<HTMLElement>('[data-leg-out]')!, 'Output $Y$');
 
     let scene = 'pad';
     let activePreset: string | null = 'sobelX';
@@ -190,6 +210,8 @@
         kInputs[idx].value = String(val);
         kInputs[idx].disabled = Boolean(p.isGradMag);
       });
+      setStatus(scaleTag, p.scaleTex);
+      setStatus(capOut, p.isGradMag ? 'Output $\\|\\nabla X\\|$' : 'Output $Y = X \\star K$');
       root.querySelectorAll('[data-preset]').forEach((b) =>
         b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.preset === key)),
       );
@@ -200,6 +222,8 @@
       data: Float32Array,
       mode: 'input' | 'signed',
       scanY: number,
+      isDark: boolean,
+      accentCol: string,
     ) => {
       const ctx = canvas.getContext('2d')!;
       const off = document.createElement('canvas');
@@ -208,6 +232,19 @@
       const octx = off.getContext('2d')!;
       const imgData = octx.createImageData(N, N);
       const px = imgData.data;
+
+      // Theme-aware diverging palette: coral (-) <- neutral (0) -> purple (+)
+      const zR = isDark ? 34 : 241;
+      const zG = isDark ? 38 : 243;
+      const zB = isDark ? 45 : 246;
+
+      const pR = isDark ? 178 : 109;
+      const pG = isDark ? 157 : 85;
+      const pB = isDark ? 221 : 173;
+
+      const nR = isDark ? 235 : 217;
+      const nG = isDark ? 111 : 83;
+      const nB = isDark ? 94 : 65;
 
       for (let i = 0; i < N * N; i++) {
         const val = data[i];
@@ -220,18 +257,17 @@
           g = c;
           b = c;
         } else {
-          // Signed diverging map: negative -> coral (#e05a47), 0 -> neutral (#eceef2 / dark neutral), positive -> purple (#6e56af)
           const clamped = Math.max(-1, Math.min(1, val * 1.35));
           if (clamped >= 0) {
-            const t = clamped;
-            r = Math.round(236 * (1 - t) + 98 * t);
-            g = Math.round(238 * (1 - t) + 72 * t);
-            b = Math.round(242 * (1 - t) + 178 * t);
+            const u = clamped;
+            r = Math.round(zR * (1 - u) + pR * u);
+            g = Math.round(zG * (1 - u) + pG * u);
+            b = Math.round(zB * (1 - u) + pB * u);
           } else {
-            const t = -clamped;
-            r = Math.round(236 * (1 - t) + 218 * t);
-            g = Math.round(238 * (1 - t) + 82 * t);
-            b = Math.round(242 * (1 - t) + 64 * t);
+            const u = -clamped;
+            r = Math.round(zR * (1 - u) + nR * u);
+            g = Math.round(zG * (1 - u) + nG * u);
+            b = Math.round(zB * (1 - u) + nB * u);
           }
         }
         px[i * 4] = r;
@@ -245,12 +281,17 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
 
-      // Draw dashed scanline marker
+      // Crisp dashed scanline marker across both images
       const sy = ((scanY + 0.5) / N) * canvas.height;
       ctx.save();
       ctx.setLineDash([5, 4]);
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = mode === 'signed' ? '#1f2428' : '#2dd4bf';
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle =
+        mode === 'input'
+          ? 'rgba(210, 195, 245, 0.92)'
+          : isDark
+            ? 'rgba(232, 235, 238, 0.78)'
+            : 'rgba(26, 29, 33, 0.72)';
       ctx.beginPath();
       ctx.moveTo(0, sy);
       ctx.lineTo(canvas.width, sy);
@@ -283,43 +324,50 @@
         filtered = convolve3x3(noisy, weights, scale);
       }
 
-      drawGridToCanvas(inCanvas, noisy, 'input', scanY);
-      drawGridToCanvas(outCanvas, filtered, 'signed', scanY);
+      const t = theme(root);
+      const isDark = matchMedia('(prefers-color-scheme: dark)').matches;
+      drawGridToCanvas(inCanvas, noisy, 'input', scanY, isDark, t.accent);
+      drawGridToCanvas(outCanvas, filtered, 'signed', scanY, isDark, t.accent);
+
+      if (profileCanvas.clientWidth < 40) return;
 
       // Draw 1D scanline profile
-      const t = theme();
-      const { ctx, width } = fitCanvas(profileCanvas, 128);
+      const H = 126;
+      const { ctx, width } = fitCanvas(profileCanvas, H);
       const padL = 36;
-      const padR = 12;
-      const padT = 12;
-      const padB = 20;
+      const padR = 10;
+      const padT = 10;
+      const padB = 14;
       const plotW = Math.max(60, width - padL - padR);
-      const plotH = 128 - padT - padB;
+      const plotH = H - padT - padB;
 
       const yMin = isGradMag ? 0.0 : -1.0;
       const yMax = 1.15;
       const xToPx = (x: number) => padL + (x / (N - 1)) * plotW;
       const yToPx = (v: number) => padT + (1 - (v - yMin) / (yMax - yMin)) * plotH;
 
-      // Zero & unit reference lines
-      ctx.strokeStyle = t.line;
+      // Grid & reference ticks
       ctx.lineWidth = 1;
       for (const ref of yMin < 0 ? [-0.5, 0, 0.5, 1.0] : [0, 0.5, 1.0]) {
         const py = Math.round(yToPx(ref)) + 0.5;
+        ctx.strokeStyle = ref === 0 ? t.muted : t.line;
+        ctx.globalAlpha = ref === 0 ? 0.35 : 1;
         ctx.beginPath();
         ctx.moveTo(padL, py);
         ctx.lineTo(padL + plotW, py);
         ctx.stroke();
+        ctx.globalAlpha = 1;
+
         ctx.fillStyle = t.muted;
         ctx.font = `10px ${t.mono}`;
         ctx.textAlign = 'right';
         ctx.textBaseline = 'middle';
-        ctx.fillText(ref.toFixed(1), padL - 5, py);
+        ctx.fillText(ref.toFixed(1), padL - 6, py);
       }
 
       // Input profile
       ctx.strokeStyle = t.muted;
-      ctx.globalAlpha = 0.7;
+      ctx.globalAlpha = 0.65;
       ctx.lineWidth = 1.3;
       ctx.beginPath();
       for (let x = 0; x < N; x++) {
@@ -333,7 +381,7 @@
 
       // Output profile
       ctx.strokeStyle = t.accent;
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.1;
       ctx.beginPath();
       for (let x = 0; x < N; x++) {
         const v = Math.max(yMin, Math.min(yMax, filtered[scanY * N + x]));
@@ -342,16 +390,34 @@
         x === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
       }
       ctx.stroke();
-
-      // Legend
-      ctx.font = `11px ${t.mono}`;
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = t.muted;
-      ctx.fillText('input X', padL + plotW - 88, 2);
-      ctx.fillStyle = t.accent;
-      ctx.fillText('output Y', padL + plotW - 4, 2);
     };
+
+    // Allow clicking or dragging directly on either image to move the scanline
+    const bindImageScrub = (cv: HTMLCanvasElement) => {
+      let dragging = false;
+      const pickY = (clientY: number) => {
+        const rect = cv.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+        const row = Math.max(4, Math.min(91, Math.round(frac * (N - 1))));
+        if (Number(scanSlider.value) !== row) {
+          scanSlider.value = String(row);
+          update();
+        }
+      };
+      cv.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        cv.setPointerCapture(e.pointerId);
+        pickY(e.clientY);
+      });
+      cv.addEventListener('pointermove', (e) => {
+        if (dragging) pickY(e.clientY);
+      });
+      cv.addEventListener('pointerup', () => {
+        dragging = false;
+      });
+    };
+    bindImageScrub(inCanvas);
+    bindImageScrub(outCanvas);
 
     for (const b of root.querySelectorAll<HTMLButtonElement>('[data-scene]')) {
       b.addEventListener('click', () => {
@@ -370,6 +436,8 @@
       inp.addEventListener('input', () => {
         activePreset = null;
         scale = 1;
+        setStatus(scaleTag, '');
+        setStatus(capOut, 'Output $Y = X \\star K$');
         root.querySelectorAll('[data-preset]').forEach((el) => el.setAttribute('aria-pressed', 'false'));
         update();
       });
@@ -378,41 +446,43 @@
     scanSlider.addEventListener('input', update);
 
     loadPreset('sobelX');
+    update();
     redrawOn(profileCanvas, update);
   }
 </script>
 
 <style>
   .kernel-workbench {
-    margin: 2.8rem 0;
-    padding: 1.25rem 1.3rem;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface);
+    --neg-col: #d95341;
+    --neutral-map: #f1f3f6;
+    font-family: var(--sans);
   }
-  .figure-heading {
+  @media (prefers-color-scheme: dark) {
+    .kernel-workbench {
+      --neg-col: #eb6f5e;
+      --neutral-map: #22262d;
+    }
+  }
+  .fig-head {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
-    gap: 0.6rem;
-    font-size: 0.94rem;
-    font-weight: 600;
-    border-bottom: 1px solid var(--line);
-    padding-bottom: 0.75rem;
-    margin-bottom: 1rem;
+    gap: 0.45rem 0.75rem;
+    margin-bottom: 0.85rem;
+    font-size: 0.88rem;
   }
   .workbench-controls {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
-    margin-bottom: 1.2rem;
+    gap: 0.6rem;
+    margin-bottom: 1.1rem;
   }
   .row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.65rem 1.2rem;
+    gap: 0.55rem 1.1rem;
   }
   .ctl-block {
     display: inline-flex;
@@ -421,37 +491,50 @@
     gap: 0.45rem;
   }
   .ctl-label {
-    font-family: var(--mono);
-    font-size: 0.75rem;
+    font-size: 0.76rem;
     color: var(--muted);
+    min-width: 2.9rem;
+  }
+  .ctl-label :global(.katex) {
+    font-size: 0.98em;
   }
   .sliders-and-matrix {
-    justify-content: space-between;
-    padding-top: 0.35rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.85rem 1.4rem;
+    padding-top: 0.25rem;
   }
   .sliders-col {
     display: flex;
     flex-direction: column;
-    gap: 0.65rem;
-    flex: 1;
-    min-width: 13rem;
+    gap: 0.7rem;
+    min-width: 0;
   }
   .slider-row {
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
     gap: 0.25rem 0.6rem;
-    font-family: var(--mono);
     font-size: 0.77rem;
     color: var(--muted);
   }
+  .slider-row span :global(.katex) {
+    font-size: 0.98em;
+  }
   .slider-row output {
+    width: 3rem;
+    min-width: 3rem;
+    text-align: right;
     color: var(--fg);
+    font-family: var(--mono);
     font-variant-numeric: tabular-nums;
   }
   .slider-row input[type='range'] {
     grid-column: 1 / -1;
     width: 100%;
     accent-color: var(--accent);
+    cursor: pointer;
     margin: 0;
   }
   .matrix-editor {
@@ -460,30 +543,45 @@
     align-items: center;
     gap: 0.35rem;
   }
+  .matrix-head {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.35rem;
+    min-height: 1.25rem;
+  }
+  .scale-tag {
+    font-size: 0.76rem;
+    color: var(--accent);
+  }
+  .scale-tag :global(.katex) {
+    font-size: 0.94em;
+  }
   .k-inputs {
     display: grid;
-    grid-template-columns: repeat(3, 3.2rem);
+    grid-template-columns: repeat(3, 3.1rem);
     gap: 4px;
   }
   .k-inputs input {
     width: 100%;
-    padding: 0.25rem 0.2rem;
+    padding: 0.24rem 0.2rem;
     text-align: center;
     font-family: var(--mono);
     font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
     color: var(--fg);
     background: var(--bg);
     border: 1px solid var(--line);
     border-radius: 5px;
   }
   .k-inputs input:disabled {
-    opacity: 0.55;
+    opacity: 0.5;
   }
   .canvases-row {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1rem;
     justify-items: center;
+    align-items: start;
   }
   .img-panel {
     display: flex;
@@ -499,25 +597,88 @@
     border-radius: 6px;
     border: 1px solid var(--line);
     image-rendering: pixelated;
+    cursor: ns-resize;
+    touch-action: none;
   }
   .panel-cap {
     margin: 0;
-    font-family: var(--mono);
-    font-size: 0.75rem;
+    font-size: 0.77rem;
     color: var(--muted);
     text-align: center;
+  }
+  .panel-cap :global(.katex) {
+    font-size: 0.98em;
+  }
+  .cbar {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    width: 100%;
+    max-width: 248px;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    color: var(--muted);
+    margin-top: 0.1rem;
+  }
+  .cbar-track {
+    flex: 1;
+    height: 5px;
+    border-radius: 3px;
+    background: linear-gradient(to right, var(--neg-col), var(--neutral-map));
+    border: 1px solid var(--line);
+  }
+  .cbar-track.pos {
+    background: linear-gradient(to right, var(--neutral-map), var(--accent));
   }
   .scanline-wrap {
     margin-top: 1rem;
     padding-top: 0.75rem;
     border-top: 1px solid var(--line);
   }
+  .scanline-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.3rem;
+  }
+  .legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.85rem;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .legend :global(.katex) {
+    font-size: 0.98em;
+  }
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+  }
+  .swatch {
+    display: inline-block;
+    width: 12px;
+    height: 2px;
+    border-radius: 1px;
+  }
+  .swatch.in {
+    background: var(--muted);
+    opacity: 0.7;
+  }
+  .swatch.out {
+    background: var(--accent);
+    height: 2.5px;
+  }
   .scanline-wrap canvas {
     display: block;
     width: 100%;
-    margin-top: 0.3rem;
   }
-  @media (max-width: 560px) {
+  @media (max-width: 580px) {
+    .sliders-and-matrix {
+      grid-template-columns: 1fr;
+    }
     .canvases-row {
       grid-template-columns: 1fr;
     }

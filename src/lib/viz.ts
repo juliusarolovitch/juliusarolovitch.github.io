@@ -1,10 +1,19 @@
 import katex from 'katex';
 import { scaleLinear } from 'd3-scale';
 
-export const theme = () => {
-  const style = getComputedStyle(document.documentElement);
+export const theme = (el: Element = document.documentElement) => {
+  const style = getComputedStyle(el);
   const v = (name: string) => style.getPropertyValue(name).trim();
-  return { fg: v('--fg'), muted: v('--muted'), line: v('--line'), accent: v('--accent'), surface: v('--surface'), mono: v('--mono') };
+  return {
+    bg: v('--bg'),
+    fg: v('--fg'),
+    muted: v('--muted'),
+    line: v('--line'),
+    accent: v('--accent'),
+    link: v('--link'),
+    surface: v('--surface'),
+    mono: v('--mono'),
+  };
 };
 
 /** Fills an element with text whose $…$ segments are rendered as math. */

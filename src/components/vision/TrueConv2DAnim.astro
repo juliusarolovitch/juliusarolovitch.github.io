@@ -1,9 +1,22 @@
-<figure class="true-conv-anim" data-true-conv-anim>
-  <canvas data-canvas role="img" aria-label="Ambient animation showing a 3x3 kernel flipped along both axes and sliding slowly across a 5x5 image to compute the 2D discrete convolution output"></canvas>
+<figure class="true-conv-anim viz" data-true-conv-anim aria-label="2D Discrete Convolution">
+  <div class="fig-head">
+    <strong>2D Discrete Convolution</strong>
+    <span class="eq-pill" data-eq-pill></span>
+  </div>
+
+  <canvas
+    data-canvas
+    role="img"
+    aria-label="Animation showing a 3x3 kernel flipped 180 degrees and sliding across a 5x5 image to compute the 3x3 valid convolution output"
+  ></canvas>
+
+  <div class="readout-bar">
+    <p class="viz-status" data-status></p>
+  </div>
 </figure>
 
 <script>
-  import { fitCanvas, theme } from '../../lib/viz';
+  import { fitCanvas, setStatus, theme } from '../../lib/viz';
 
   const X: number[][] = [
     [0, 0, 2, 2, 0],
@@ -13,7 +26,7 @@
     [0, 0, 0, 0, 0],
   ];
 
-  // Asymmetric 3x3 kernel so flipping along both axes is visually unmistakable
+  // Asymmetric 3x3 kernel so flipping along both axes is unmistakable
   const K: number[][] = [
     [2, 1, 0],
     [1, 0, -1],
@@ -49,7 +62,11 @@
 
   for (const root of document.querySelectorAll<HTMLElement>('[data-true-conv-anim]')) {
     const canvas = root.querySelector<HTMLCanvasElement>('[data-canvas]')!;
+    const status = root.querySelector<HTMLElement>('[data-status]')!;
+    const eqPill = root.querySelector<HTMLElement>('[data-eq-pill]')!;
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+    setStatus(eqPill, '$X * K = X \\star \\tilde{K}$');
 
     let visible = true;
     const io = new IntersectionObserver((entries) => {
@@ -57,23 +74,55 @@
     });
     io.observe(canvas);
 
-    const DWELL_MS = 1450;
+    const DWELL_MS = 1650;
     const MOVE_MS = 520;
     const STEP_MS = DWELL_MS + MOVE_MS;
     const TOTAL_STEPS = 9;
+    let lastCaptionStep = -1;
+
+    const updateCaption = (stepIdx: number) => {
+      if (stepIdx === lastCaptionStep) return;
+      lastCaptionStep = stepIdx;
+      const r0 = Math.floor(stepIdx / 3);
+      const c0 = stepIdx % 3;
+      const terms: string[] = [];
+      for (let a = 0; a < 3; a++) {
+        for (let b = 0; b < 3; b++) {
+          const xv = X[r0 + a][c0 + b];
+          const kv = KT[a][b];
+          if (xv !== 0 && kv !== 0) {
+            terms.push(`${xv}(${kv > 0 ? `+${kv}` : kv})`);
+          }
+        }
+      }
+      const sumStr = terms.length ? terms.join(' + ') : '0';
+      const outVal = Y[r0][c0];
+      const outStr = outVal > 0 ? `+${outVal}` : String(outVal);
+      setStatus(status, `$(X * K)[${r0}, ${c0}] = ${sumStr} = \\mathbf{${outStr}}$`);
+    };
 
     const drawFrame = (now: number) => {
-      const t = theme();
+      if (canvas.clientWidth < 40) return;
+
+      const t = theme(root);
+      const isDark = matchMedia('(prefers-color-scheme: dark)').matches;
+      const posFill = (a: number) =>
+        isDark ? `rgba(178, 157, 221, ${a.toFixed(2)})` : `rgba(121, 100, 173, ${a.toFixed(2)})`;
+      const negCol = isDark ? '#eb6f5e' : '#d95341';
+      const negFill = (a: number) =>
+        isDark ? `rgba(235, 111, 94, ${a.toFixed(2)})` : `rgba(217, 83, 65, ${a.toFixed(2)})`;
+
       const isNarrow = canvas.clientWidth < 560;
-      const H = isNarrow ? 340 : 238;
+      const H = isNarrow ? 324 : 216;
       const { ctx, width } = fitCanvas(canvas, H);
 
-      // Compute continuous scan position across the 9 stops (row-major 0..8)
       const cycle = reducedMotion.matches ? 4 * STEP_MS : now % (TOTAL_STEPS * STEP_MS);
       const stepIdx = Math.floor(cycle / STEP_MS);
       const within = cycle - stepIdx * STEP_MS;
       const moveFrac = within <= DWELL_MS ? 0 : easeInOut((within - DWELL_MS) / MOVE_MS);
       const nextIdx = (stepIdx + 1) % TOTAL_STEPS;
+
+      updateCaption(stepIdx);
 
       const r0 = Math.floor(stepIdx / 3);
       const c0 = stepIdx % 3;
@@ -84,9 +133,9 @@
       const curC = c0 + (c1 - c0) * moveFrac;
       const dwelling = within <= DWELL_MS;
 
-      // Layout geometry
-      const cell = isNarrow ? 26 : Math.min(31, Math.max(24, Math.floor((width - 140) / 14.5)));
-      const kCell = Math.round(cell * 0.84);
+      // Cell sizing: generous padding so pixel value and flipped weight never touch
+      const cell = isNarrow ? 29 : Math.min(35, Math.max(27, Math.floor((width - 148) / 14.5)));
+      const kCell = Math.round(cell * 0.86);
 
       let kOrigX: number, kOrigY: number;
       let kFlipX: number, kFlipY: number;
@@ -94,32 +143,35 @@
       let outX: number, outY: number;
 
       if (!isNarrow) {
-        const totalW = 3 * kCell + 34 + 3 * kCell + 44 + 5 * cell + 46 + 3 * cell;
-        const startX = Math.max(10, (width - totalW) / 2);
-        const midY = (H - 28) / 2 + 6;
+        const gapFlip = 36;
+        const gapImg = 42;
+        const gapOut = 44;
+        const totalW = 3 * kCell + gapFlip + 3 * kCell + gapImg + 5 * cell + gapOut + 3 * cell;
+        const startX = Math.max(8, (width - totalW) / 2);
+        const midY = H / 2 + 8;
 
         kOrigX = startX;
-        kOrigY = midY - (1.5 * kCell);
+        kOrigY = midY - 1.5 * kCell;
 
-        kFlipX = kOrigX + 3 * kCell + 34;
-        kFlipY = midY - (1.5 * kCell);
+        kFlipX = kOrigX + 3 * kCell + gapFlip;
+        kFlipY = midY - 1.5 * kCell;
 
-        imgX = kFlipX + 3 * kCell + 44;
-        imgY = midY - (2.5 * cell);
+        imgX = kFlipX + 3 * kCell + gapImg;
+        imgY = midY - 2.5 * cell;
 
-        outX = imgX + 5 * cell + 46;
-        outY = midY - (1.5 * cell);
+        outX = imgX + 5 * cell + gapOut;
+        outY = midY - 1.5 * cell;
       } else {
         const topRowW = 3 * kCell + 38 + 3 * kCell;
         kOrigX = (width - topRowW) / 2;
-        kOrigY = 26;
+        kOrigY = 24;
         kFlipX = kOrigX + 3 * kCell + 38;
-        kFlipY = 26;
+        kFlipY = 24;
 
-        const botRowW = 5 * cell + 44 + 3 * cell;
+        const botRowW = 5 * cell + 38 + 3 * cell;
         imgX = (width - botRowW) / 2;
         imgY = 148;
-        outX = imgX + 5 * cell + 44;
+        outX = imgX + 5 * cell + 38;
         outY = imgY + cell;
       }
 
@@ -130,41 +182,36 @@
         title: string,
         flipped: boolean,
       ) => {
-        ctx.font = `10.5px ${t.mono}`;
+        ctx.font = `11px ${t.mono}`;
         ctx.fillStyle = t.muted;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
-        ctx.fillText(title, gx + 1.5 * kCell, gy - 6);
+        ctx.fillText(title, gx + 1.5 * kCell, gy - 7);
 
         for (let a = 0; a < 3; a++) {
           for (let b = 0; b < 3; b++) {
             const x = gx + b * kCell;
             const y = gy + a * kCell;
             const val = mat[a][b];
-            ctx.fillStyle =
-              val > 0
-                ? 'rgba(121, 100, 173, 0.18)'
-                : val < 0
-                  ? 'rgba(224, 90, 71, 0.18)'
-                  : t.surface;
+            ctx.fillStyle = val > 0 ? posFill(0.18) : val < 0 ? negFill(0.18) : t.bg;
             ctx.strokeStyle = t.line;
             ctx.lineWidth = 1;
             ctx.beginPath();
-            ctx.roundRect(x + 1, y + 1, kCell - 2, kCell - 2, 3);
+            ctx.roundRect(x + 1, y + 1, kCell - 2, kCell - 2, 4);
             ctx.fill();
             ctx.stroke();
 
-            // Corner orientation dots so both-axis flip is effortless to track
+            // Corner orientation dots so 180-degree flip is effortless to track
             const isOrigTL = (!flipped && a === 0 && b === 0) || (flipped && a === 2 && b === 2);
             const isOrigBR = (!flipped && a === 2 && b === 2) || (flipped && a === 0 && b === 0);
             if (isOrigTL || isOrigBR) {
-              ctx.fillStyle = isOrigTL ? t.accent : '#e05a47';
+              ctx.fillStyle = isOrigTL ? t.accent : negCol;
               ctx.beginPath();
-              ctx.arc(x + 5.5, y + 5.5, 2.3, 0, Math.PI * 2);
+              ctx.arc(x + 5.5, y + 5.5, 2.2, 0, Math.PI * 2);
               ctx.fill();
             }
 
-            ctx.font = `10px ${t.mono}`;
+            ctx.font = `10.5px ${t.mono}`;
             ctx.fillStyle = val === 0 ? t.muted : t.fg;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
@@ -175,14 +222,14 @@
 
       // 1. Draw K and flipped K_tilde with flip arrow
       drawSmallKernel(kOrigX, kOrigY, K, 'K', false);
-      drawSmallKernel(kFlipX, kFlipY, KT, 'flipped K̃', true);
+      drawSmallKernel(kFlipX, kFlipY, KT, 'K̃', true);
 
       const arrowY = kOrigY + 1.5 * kCell;
       ctx.strokeStyle = t.muted;
       ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.moveTo(kOrigX + 3 * kCell + 5, arrowY);
-      ctx.lineTo(kFlipX - 6, arrowY);
+      ctx.moveTo(kOrigX + 3 * kCell + 6, arrowY);
+      ctx.lineTo(kFlipX - 7, arrowY);
       ctx.stroke();
       ctx.fillStyle = t.muted;
       ctx.beginPath();
@@ -194,14 +241,14 @@
       ctx.font = `9.5px ${t.mono}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      ctx.fillText('flip', (kOrigX + 3 * kCell + kFlipX) / 2, arrowY - 4);
+      ctx.fillText('180°', (kOrigX + 3 * kCell + kFlipX) / 2, arrowY - 4);
 
       // 2. Draw 5x5 Image X
-      ctx.font = `10.5px ${t.mono}`;
+      ctx.font = `11px ${t.mono}`;
       ctx.fillStyle = t.muted;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      ctx.fillText('Image X (5×5)', imgX + 2.5 * cell, imgY - 6);
+      ctx.fillText('Image X', imgX + 2.5 * cell, imgY - 7);
 
       for (let r = 0; r < 5; r++) {
         for (let c = 0; c < 5; c++) {
@@ -209,20 +256,28 @@
           const y = imgY + r * cell;
           const val = X[r][c];
           const brightness = val / 4;
-          ctx.fillStyle =
-            val > 0 ? `rgba(121, 100, 173, ${(0.08 + 0.28 * brightness).toFixed(2)})` : t.surface;
+          const inWindow = dwelling && r >= r0 && r < r0 + 3 && c >= c0 && c < c0 + 3;
+
+          ctx.fillStyle = val > 0 ? posFill(0.08 + 0.24 * brightness) : t.bg;
           ctx.strokeStyle = t.line;
           ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.roundRect(x + 1, y + 1, cell - 2, cell - 2, 3.5);
+          ctx.roundRect(x + 1, y + 1, cell - 2, cell - 2, 4);
           ctx.fill();
           ctx.stroke();
 
-          ctx.font = `11px ${t.mono}`;
+          ctx.font = `${val > 0 ? '600' : '400'} 11px ${t.mono}`;
           ctx.fillStyle = val > 0 ? t.fg : t.muted;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(String(val), x + cell / 2, y + cell / 2 - (dwelling ? 2 : 0));
+          if (inWindow && KT[r - r0][c - c0] !== 0) {
+            // Offset neatly to top-left when showing flipped weight badge in bottom-right
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.fillText(String(val), x + 5, y + 4);
+          } else {
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(String(val), x + cell / 2, y + cell / 2 + 0.5);
+          }
         }
       }
 
@@ -230,12 +285,12 @@
       const winX = imgX + curC * cell;
       const winY = imgY + curR * cell;
 
-      // Converging rays from sliding window corners to active output cell
+      // Subtle rays from sliding window to active output cell
       const targetOutX = outX + (curC + 0.5) * cell;
       const targetOutY = outY + (curR + 0.5) * cell;
       ctx.save();
       ctx.strokeStyle = t.accent;
-      ctx.globalAlpha = dwelling ? 0.32 : 0.15;
+      ctx.globalAlpha = dwelling ? 0.34 : 0.14;
       ctx.lineWidth = 1.1;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
@@ -252,31 +307,31 @@
       ctx.roundRect(winX + 0.5, winY + 0.5, 3 * cell - 1, 3 * cell - 1, 5);
       ctx.stroke();
 
-      // Tiny flipped-weight badges inside the sliding window when dwelling
+      // Flipped-weight badges cleanly tucked in bottom-right of active 3x3 cells while dwelling
       if (dwelling) {
-        ctx.font = `8.5px ${t.mono}`;
+        ctx.font = `600 9px ${t.mono}`;
         ctx.textAlign = 'right';
         ctx.textBaseline = 'bottom';
         for (let a = 0; a < 3; a++) {
           for (let b = 0; b < 3; b++) {
             const wv = KT[a][b];
             if (wv === 0) continue;
-            ctx.fillStyle = wv > 0 ? t.accent : '#e05a47';
+            ctx.fillStyle = wv > 0 ? t.accent : negCol;
             ctx.fillText(
               wv > 0 ? `+${wv}` : String(wv),
-              winX + (b + 1) * cell - 3,
-              winY + (a + 1) * cell - 2,
+              winX + (b + 1) * cell - 4,
+              winY + (a + 1) * cell - 3,
             );
           }
         }
       }
 
       // 3. Draw 3x3 Output (X * K)
-      ctx.font = `10.5px ${t.mono}`;
+      ctx.font = `11px ${t.mono}`;
       ctx.fillStyle = t.muted;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      ctx.fillText('X * K (3×3)', outX + 1.5 * cell, outY - 6);
+      ctx.fillText('X * K', outX + 1.5 * cell, outY - 7);
 
       for (let r = 0; r < 3; r++) {
         for (let c = 0; c < 3; c++) {
@@ -288,51 +343,28 @@
           const isComputed = flat <= stepIdx || reducedMotion.matches;
 
           ctx.fillStyle = !isComputed
-            ? t.surface
+            ? t.bg
             : val > 0
-              ? 'rgba(121, 100, 173, 0.22)'
+              ? posFill(0.22)
               : val < 0
-                ? 'rgba(224, 90, 71, 0.22)'
-                : t.surface;
+                ? negFill(0.22)
+                : t.bg;
           ctx.strokeStyle = isCurrent ? t.accent : t.line;
           ctx.lineWidth = isCurrent ? 2.2 : 1;
           ctx.beginPath();
-          ctx.roundRect(x + 1, y + 1, cell - 2, cell - 2, 3.5);
+          ctx.roundRect(x + 1, y + 1, cell - 2, cell - 2, 4);
           ctx.fill();
           ctx.stroke();
 
           if (isComputed) {
             ctx.font = `${isCurrent ? '700' : '400'} 10.5px ${t.mono}`;
-            ctx.fillStyle = isCurrent ? t.accent : t.fg;
+            ctx.fillStyle = isCurrent ? (val < 0 ? negCol : t.accent) : t.fg;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(val > 0 ? `+${val}` : String(val), x + cell / 2, y + cell / 2);
+            ctx.fillText(val > 0 ? `+${val}` : String(val), x + cell / 2, y + cell / 2 + 0.5);
           }
         }
       }
-
-      // Live bottom arithmetic caption for current stop
-      const terms: string[] = [];
-      for (let a = 0; a < 3; a++) {
-        for (let b = 0; b < 3; b++) {
-          const xv = X[r0 + a][c0 + b];
-          const kv = KT[a][b];
-          if (xv !== 0 && kv !== 0) {
-            terms.push(`${xv}·(${kv > 0 ? '+' + kv : kv})`);
-          }
-        }
-      }
-      const sumStr = terms.length ? terms.join(' + ') : '0';
-      const outVal = Y[r0][c0];
-      ctx.font = `11px ${t.mono}`;
-      ctx.fillStyle = dwelling ? t.fg : t.muted;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText(
-        `(X * K)[${r0}, ${c0}]  =  ${sumStr}  =  ${outVal > 0 ? '+' + outVal : outVal}`,
-        width / 2,
-        H - 4,
-      );
     };
 
     const tick = (now: number) => {
@@ -343,26 +375,53 @@
     drawFrame(0);
     if (!reducedMotion.matches) requestAnimationFrame(tick);
     addEventListener('resize', () => drawFrame(performance.now()));
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () =>
+      drawFrame(performance.now()),
+    );
   }
 </script>
 
 <style>
   .true-conv-anim {
-    margin: 2rem 0 2.4rem;
-    padding: 1rem 1rem 0.85rem;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface);
+    font-family: var(--sans);
+  }
+  .fig-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.45rem 0.75rem;
+    margin-bottom: 0.55rem;
+    font-size: 0.88rem;
+  }
+  .eq-pill {
+    color: var(--accent);
+    font-size: 0.82rem;
+  }
+  .eq-pill :global(.katex) {
+    font-size: 0.96em;
   }
   canvas {
     display: block;
     width: 100%;
   }
-  figcaption {
+  .readout-bar {
     margin-top: 0.55rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--line);
+    min-height: 2.35rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow-x: auto;
+  }
+  .readout-bar .viz-status {
+    margin: 0;
     text-align: center;
+    white-space: nowrap;
     font-size: 0.84rem;
-    line-height: 1.55;
-    color: var(--muted);
+  }
+  .readout-bar :global(.katex) {
+    font-size: 0.98em;
   }
 </style>

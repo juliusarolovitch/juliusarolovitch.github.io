@@ -21,10 +21,6 @@ $$
 (X \star K)[i, j] = \sum_{u=0}^{k_h - 1} \sum_{v=0}^{k_w - 1} X[i + u,\, j + v]\, K[u, v].
 $$
 
-(Signal processing reserves the word *convolution* for sliding a $180^\circ$-flipped kernel $X * K$,
-whereas deep learning frameworks compute cross-correlation above and call it convolution because the
-weights in $K$ are learned anyway.)
-
 Instead of hand-designing one $3 \times 3$ kernel to smooth noise or highlight edges, a
 *convolutional neural network* (CNN) initializes entire banks of filters randomly and lets gradient
 descent discover whichever filters minimize a task's loss. In this note, we will build up the
@@ -129,15 +125,24 @@ Y[m, i, j] = b_m + \sum_{c=0}^{C_{\text{in}} - 1} \sum_{u=0}^{k_h - 1} \sum_{v=0
   X_{\text{pad}}[c,\, s\,i + u,\, s\,j + v]\, W[m, c, u, v],
 $$
 
-for each output channel $m \in \{0, \ldots, C_{\text{out}} - 1\}$. From this sum we can read off
-both the memory footprint (how many weights are stored) and the compute cost of a forward pass. In
-deep learning, compute is usually counted in *multiply-adds* (also called *MACs*, for
-multiply-accumulates). One multiply-add is a single `sum += x * w` step - multiplying one input
-activation by one weight and adding the product into a running sum (which modern CPUs and GPUs
-execute as a single fused hardware instruction, and which equals two individual floating-point
-operations, or $2\text{ FLOPs}$). Each filter stores $C_{\text{in}}\,k_h\,k_w$ weights plus $1$
-bias, and each of the $H_{\text{out}}\,W_{\text{out}}\,C_{\text{out}}$ output entries runs
-$C_{\text{in}}\,k_h\,k_w$ multiply-adds:
+for each output channel $m \in \{0, \ldots, C_{\text{out}} - 1\}$.
+
+> **Convolution vs. cross-correlation.** Signal processing reserves the term *convolution* for
+> sliding a $180^\circ$-flipped kernel ($X * K$), whereas the forward pass above steps forward with
+> $+u, +v$ and computes cross-correlation ($X \star K$). Deep learning frameworks call it
+> convolution anyway because the weights in $W$ are learned—learning $W$ or its $180^\circ$ flip
+> spans the exact same family of filters (see [Convolution and Image
+> Filtering](/notes/signal-processing/convolution-and-image-filtering/#extending-from-a-1d-row-to-a-2d-grid)
+> for more).
+
+From the forward pass above we can read off both the memory footprint (how many weights are stored)
+and the compute cost of a layer. In deep learning, compute is usually counted in *multiply-adds*
+(also called *MACs*, for multiply-accumulates). One multiply-add is a single `sum += x * w` step -
+multiplying one input activation by one weight and adding the product into a running sum (which
+modern CPUs and GPUs execute as a single fused hardware instruction, and which equals two individual
+floating-point operations, or $2\text{ FLOPs}$). Each filter stores $C_{\text{in}}\,k_h\,k_w$
+weights plus $1$ bias, and each of the $H_{\text{out}}\,W_{\text{out}}\,C_{\text{out}}$ output
+entries runs $C_{\text{in}}\,k_h\,k_w$ multiply-adds:
 
 $$
 \text{Parameters} = C_{\text{out}}\bigl(C_{\text{in}}\,k_h\,k_w + 1\bigr),
@@ -327,10 +332,7 @@ layer has $C$ input and $C$ output channels (ignoring biases):
   $\operatorname{ReLU}$ nonlinearities instead of one.
 
 That trade-off—same field of view, fewer weights, and richer nonlinear features—was popularized in
-2014 by Karen Simonyan and Andrew Zisserman from Oxford's Visual Geometry Group with their *VGG*
-networks (16- and 19-layer image classifiers that broke records on ImageNet by replacing large
-$5 \times 5$ and $7 \times 7$ filters with uniform stacks of $3 \times 3$ convolutions), a design
-rule almost every CNN has followed since.
+2014 and has been a design rule almost every CNN has followed since.
 
 Still, if every $3 \times 3$ layer only widens the view by $2$ pixels ($3 \to 5 \to 7 \to 9 \dots$),
 it would take over $100$ layers to span a $224 \times 224$ photo. That is the other big reason CNNs

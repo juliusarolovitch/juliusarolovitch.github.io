@@ -36,10 +36,11 @@ $x(t)>0$. The stretched spring pulls left, toward equilibrium; after release, th
 will carry it through the center.
 
 <figure>
-<img src="/notes/control/mass-spring.svg" alt="A mass on a spring pulled to the right of its resting position, with the spring pulling it back" loading="lazy" />
-<figcaption>Pulling the mass away from equilibrium stores energy in the spring. The spring
-accelerates the mass back toward the center, while the mass's inertia carries it
-onward.</figcaption>
+<img
+  src="/notes/control/mass-spring.svg"
+  alt="A mass on a spring pulled to the right of its resting position, with the spring pulling it back"
+  loading="lazy"
+/>
 </figure>
 
 Now consider the weight as it passes through the center. It crosses that same position twice during
@@ -97,11 +98,10 @@ decaying, or persistent oscillation appears, the same four parameters can descri
 ## Why exponentials?
 
 I'd like to briefly pause to explain something more basic, which some people skim over and others
-may find trivially true.
-We represent modes with exponentials, but the application of the exponential here is not just a
-convenient fit; it comes from the solution to the differential equation that defines the system.
-For a mass $m$, a spring with stiffness $k$, damping $c$, and an applied force $f(t)$, Newton's law
-gives
+may find trivially true. We represent modes with exponentials, but the application of the
+exponential here is not just a convenient fit; it comes from the solution to the differential
+equation that defines the system. For a mass $m$, a spring with stiffness $k$, damping $c$, and an
+applied force $f(t)$, Newton's law gives
 
 $$
 m\ddot x+c\dot x+kx=f(t).
