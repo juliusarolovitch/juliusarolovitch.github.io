@@ -1,0 +1,51 @@
+\documentclass[border=12pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\tikzset{
+  box/.style={draw=gray,fill=gray!7,rounded corners=3pt,line width=.75pt,align=center,minimum width=26mm,minimum height=11mm,font=\small,inner sep=5pt},
+  arr/.style={-{Latex[length=1.9mm]},line width=.85pt,draw=gray},
+  note/.style={font=\scriptsize,text=gray,align=center}
+}
+\begin{document}
+\begin{tikzpicture}
+
+% Nominal input
+\node[box,minimum width=28mm] (nom) at (0,0) {\textbf{Nominal plan}\\[2pt]$x_0,\;\mathbf{u}^{\mathrm{nom}}$};
+
+% Sample perturbations
+\node[box,draw=purple,fill=purple!10,minimum width=28mm] (samp) at (3.65,0) {\textbf{Perturb ($K\times$)}\\[2pt]$\mathbf{u}^k=\mathbf{u}^{\mathrm{nom}}+\delta\mathbf{u}^k$};
+
+% Parallel rollouts
+\node[box,draw=blue,fill=blue!9,minimum width=29mm,minimum height=7.2mm,font=\scriptsize] (r1) at (7.65,1.25) {Rollout $1 \;\to\; S_1$};
+\node[box,draw=blue,fill=blue!9,minimum width=29mm,minimum height=7.2mm,font=\scriptsize] (r2) at (7.65,0.25) {Rollout $2 \;\to\; S_2$};
+\node[note] at (7.65,-0.5) {$\vdots$};
+\node[box,draw=blue,fill=blue!9,minimum width=29mm,minimum height=7.2mm,font=\scriptsize] (rk) at (7.65,-1.25) {Rollout $K \;\to\; S_K$};
+
+% Softmax weighting & update
+\node[box,draw=green,fill=green!10,minimum width=33mm] (upd) at (11.85,0) {\textbf{Weight \& update}\\[2pt]$\mathbf{u}^{\mathrm{new}} = \mathbf{u}^{\mathrm{nom}} + \sum_k w_k\,\delta\mathbf{u}^k$};
+
+% Execute & shift
+\node[box,draw=orange,fill=orange!10,minimum width=40mm] (exec) at (5.85,-3.15) {\textbf{Execute $u_0^{\mathrm{new}}$ \& shift}\\[2pt]$(u_1^{\mathrm{new}},\dots,u_{N-1}^{\mathrm{new}},u_{\mathrm{tail}})$};
+
+% Forward arrows
+\draw[arr] (nom.east) -- (samp.west);
+\draw[arr,draw=purple] (samp.east) .. controls (5.45,0.2) and (5.6,1.25) .. (r1.west);
+\draw[arr,draw=purple] (samp.east) -- (r2.west);
+\draw[arr,draw=purple] (samp.east) .. controls (5.45,-0.2) and (5.6,-1.25) .. (rk.west);
+
+\draw[arr,draw=green,line width=1.4pt] (r1.east) .. controls (9.65,1.25) and (9.75,0.2) .. node[above right=1pt,pos=0.38,font=\scriptsize,text=green]{$w_1$} (upd.west);
+\draw[arr,draw=green,line width=0.8pt,opacity=0.65] (r2.east) -- (upd.west);
+\draw[arr,draw=green,line width=0.6pt,opacity=0.4] (rk.east) .. controls (9.65,-1.25) and (9.75,-0.2) .. node[below right=1pt,pos=0.38,font=\scriptsize,text=gray]{$w_K$} (upd.west);
+
+% Receding-horizon feedback loop
+\draw[arr,draw=orange] (upd.south) |- (exec.east);
+\draw[arr,draw=orange] (exec.west) -| node[below,pos=0.25,font=\scriptsize,text=gray]{warm start next step} (nom.south);
+
+% Sub-captions
+\node[note] at (3.65,1.05) {$\delta u_t^k \sim \mathcal{N}(0,\Sigma)$};
+\node[note] at (7.65,2.0) {parallel dynamics (GPU)};
+\node[note] at (11.75,1.15) {$w_k \propto \exp\!\big(-\tfrac{S_k-\rho}{\lambda}\big)$};
+
+\end{tikzpicture}
+\end{document}

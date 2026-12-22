@@ -1,0 +1,545 @@
+---
+title: Model Predictive Path Integral Control (MPPI)
+updated: 2026-12-23
+hidden: false
+order: 2
+presentation: illustrated
+---
+
+import MppiPlayground from '../../../components/mppi/MppiPlayground.astro';
+
+## Sampling-Based Optimal Control
+
+In [The Optimal Control Problem](/notes/optimal-control/optimal-control-problem/), we set up
+receding-horizon **model predictive control (MPC)**: given a measured state
+$x_0 \in \mathbb{R}^{n_x}$ and discrete-time dynamics $x_{t+1} = f(x_t, u_t)$ with control inputs
+$u_t \in \mathcal{U} \subseteq \mathbb{R}^{n_u}$, we search for an $N$-step control sequence
+$\mathbf{u} = (u_0, \ldots, u_{N-1})$ that minimizes a trajectory cost built from a running cost
+$q_t$ and a terminal cost $\phi$:
+
+$$
+\mathbf{u}^\star = \arg\min_{\mathbf{u}}
+\underbrace{\left[\sum_{t=0}^{N-1} q_t(x_t, u_t) + \phi(x_N)\right]}_{J(\mathbf{u})},
+\qquad x_{t+1} = f(x_t, u_t), \qquad u_t \in \mathcal{U}.
+$$
+
+At each cycle we execute only the first command $u_0^\star$, measure the new state, and re-solve
+over a shifted $N$-step horizon.
+
+Imagine a quadrotor flying straight toward a pillar blocking its path to the goal, steering around
+it by commanding lateral accelerations $u_t$. To keep it clear of the pillar, its running cost can
+include a hard collision penalty $C\,\mathbf{1}\{d_t < r\}$, where $d_t$ is the distance to the
+pillar's centerline, $r$ is the required clearance, and $C > 0$ is a large weight.
+
+<figure>
+  <img
+    src="/notes/optimal-control/mppi-pillar-setup.svg"
+    alt="Left: a quadrotor flies straight toward a pillar blocking its goal, steering laterally with acceleration u_t around a clearance ring of radius r. Right: the step collision penalty C 1{d_t < r} has zero slope inside d_t < r, zero slope outside d_t >= r, and a jump discontinuity at d_t = r."
+    loading="lazy"
+  />
+</figure>
+
+How do we actually find a good control sequence $\mathbf{u}^\star$?
+
+When the dynamics are smooth and the constraints are convex, gradient-based MPC solvers are fast and
+exact. Cluttered workspaces, where many robots operate, are rarely so cooperative. Consider
+differentiating the collision penalty $C\,\mathbf{1}\{d_t < r\}$ with respect to our lateral
+position: if our predicted position is well inside the pillar, moving it a centimeter to either side
+leaves the penalty unchanged. Its derivative is zero almost everywhere and undefined at the
+boundary. Classical stacks can work around this, but it is not easy.
+
+Alternatively, we can skip gradients altogether. By sampling a collection of random control actions,
+using the system dynamics to roll them forward, and scoring them to determine their quality - we
+completely bypass the need for nice, differentiable objectives. It also happens to run really fast
+on GPU :D **Model Predictive Path Integral control (MPPI)** (Williams et al., 2018) takes this
+sampling-based approach.
+
+## Stepping Through an Update
+
+Recall that our objective is to find an optimal sequence of control inputs $\mathbf{u}^\star$ over a
+horizon of $N$ timesteps. Suppose we already have some initial guess at what that sequence should
+look like. We call this our *nominal control sequence*:
+
+$$
+\mathbf{u}^{\mathrm{nom}} = (u_0^{\mathrm{nom}}, u_1^{\mathrm{nom}}, \ldots, u_{N-1}^{\mathrm{nom}}).
+$$
+
+In our pillar example, we might initially assume we'll continue flying straight ahead, commanding
+zero lateral acceleration throughout the horizon:
+
+$$
+\mathbf{u}^{\mathrm{nom}} = (0, 0, \ldots, 0).
+$$
+
+We already know this is a pretty terrible solution—we're going to fly straight into the pillar! But
+what if we randomly perturbed each of these control inputs, simulated the resulting trajectory, and
+evaluated its cost? Repeating this many times would allow us to identify which perturbations tend to
+improve our current solution.
+
+This is what MPPI does. At each iteration, we randomly sample control sequences around our nominal
+control sequence, evaluate their performance, and use the resulting costs to update the nominal
+sequence itself. On the next iteration, we sample around our newly improved solution.
+
+Importantly, we don't have to start from scratch at every control cycle. We can reuse most of the
+solution from the previous cycle, as we'll see [below](#initialization-and-warm-starting).
+
+We will use the following symbols:
+
+- Our current measured state $x_0 \in \mathbb{R}^{n_x}$.
+- Our nominal control sequence $\mathbf{u}^{\mathrm{nom}}$, consisting of $N$ control inputs
+  $u_t^{\mathrm{nom}} \in \mathbb{R}^{n_u}$.
+- A positive definite covariance matrix $\Sigma \in \mathbb{R}^{n_u \times n_u}$, which determines
+  the magnitude and correlation of the random perturbations we apply to each control input.
+
+Let's walk through an update of the algorithm:
+
+1. *Sample control perturbations.* For our first candidate sequence, draw an independent zero-mean
+   Gaussian perturbation at each timestep and add it to the corresponding nominal input:
+
+   $$
+   \delta u_t^1 \sim \mathcal{N}(0, \Sigma), \qquad
+   u_t^1 = u_t^{\mathrm{nom}} + \delta u_t^1, \qquad t = 0, \ldots, N - 1.
+   $$
+
+   Repeating this $K$ times gives us $K$ candidate control sequences
+   $\mathbf{u}^1, \ldots, \mathbf{u}^K$. The superscript $k \in \{1, \ldots, K\}$ indexes a
+   candidate sequence and the subscript $t \in \{0, \ldots, N - 1\}$ indexes a control input within
+   that sequence by time.
+
+2. *Roll out the dynamics.* Starting every rollout from the same measured state $x_0$, compute
+
+   $$
+   x_0^k = x_0, \qquad x_{t+1}^k = f(x_t^k, u_t^k).
+   $$
+
+   This computes the impact of the control action $u_t^k$ on the system, which we predict to produce
+   the vehicle state $x_{t+1}^k$ at time $t+1$.
+
+3. *Compute trajectory costs.* For now, let's use our objective from earlier to assign each rollout
+   a single scalar cost:
+
+   $$
+   S_k = J(\mathbf{u}^k) = \phi(x_N^k) + \sum_{t=0}^{N-1} q_t(x_t^k, u_t^k).
+   $$
+
+
+4. *Normalize into trajectory weights.* We'd like low-cost trajectories to contribute more to our
+   update. Applying a softmax to the negative costs scaled by a temperature $\lambda > 0$ gives
+   non-negative weights $w_1, \ldots, w_K$ summing to $1$:
+
+   $$
+   w_k = \frac{\exp(-S_k / \lambda)}{\sum_{\ell=1}^{K} \exp(-S_\ell / \lambda)}.
+   $$
+
+   The temperature $\lambda$ permits us to control the randomness we desire in the controls—and
+   equivalently how sharply the softmax concentrates on the best rollouts. We'll examine this
+   scaling in detail [below](#temperature-scaling).
+
+5. *Update the nominal control sequence.* To update our trajectory, we take a weighted sum of the
+  perturbation from each sequence and add it to $u_t^{\mathrm{nom}}$. For the first timestep of the
+  trajectory, for example, we do:
+
+   $$
+   u_0^{\mathrm{new}} = u_0^{\mathrm{nom}} + w_1 \delta u_0^1 + \cdots + w_K \delta u_0^K.
+   $$
+
+   More generally, for the remaining timesteps,
+
+   $$
+   \boxed{u_t^{\mathrm{new}} = u_t^{\mathrm{nom}} + \sum_{k=1}^{K} w_k \, \delta u_t^k},
+   \qquad t = 0, \ldots, N - 1.
+   $$
+
+For simplicity we've assumed unconstrained control inputs in this update, but robotic systems
+typically have actuation limits. If we clip sampled commands to actuator limits $\mathcal{U}$, we
+can use the actual perturbation $u_t^k - u_t^{\mathrm{nom}}$ in the update so we're averaging the
+commands we actually simulated.
+
+This diagram illustrates the process pictorially:
+
+<figure>
+  <img
+    src="/notes/optimal-control/mppi-loop.svg"
+    alt="One receding-horizon MPPI cycle: a nominal control sequence is perturbed K times with Gaussian noise, rolled out in parallel through the dynamics to compute trajectory costs S_1 through S_K, combined with exponential softmax weights w_k to update the nominal plan, and shifted forward after executing u_0."
+    loading="lazy"
+  />
+</figure>
+
+## Initialization and Warm Starting
+
+After executing $u_0^{\mathrm{new}}$, we already have good guesses for $N - 1$ of the $N$ inputs in
+our next optimization problem! We simply shift our updated sequence forward by one step and append a
+single tail input $u_{\mathrm{tail}}$:
+
+$$
+\mathbf{u}_{\mathrm{next}}^{\mathrm{nom}} =
+\bigl(u_1^{\mathrm{new}},\, \ldots,\, u_{N-1}^{\mathrm{new}},\, u_{\mathrm{tail}}\bigr).
+$$
+
+Reusing the previous solution this way is called *warm starting*. In practice, $u_{\mathrm{tail}}$
+is chosen either as a neutral equilibrium command or as a copy of $u_{N-1}^{\mathrm{new}}$.
+
+On our very first cycle, before MPPI has ever run, we don't have a previous solution. There are
+several techniques used to handle the initial seeding:
+
+
+- **Equilibrium cold start:** Set all of the controls to the effective 'equilibrium' or no-op for
+  the system. For the lateral acceleration model, we can initialize every input to zero. For a level
+  quadrotor of mass $m$ initially at rest under gravitational acceleration $g$, we initialize the
+  collective thrust to $mg$ and the body rates to zero. Initializing thrust to zero would put our
+  entire nominal trajectory in free fall :)
+- **Burn-in iterations:** Starting from an equilibrium guess (or right after a sudden goal jump), a
+  single MPPI update may not pull the plan far enough to clear nearby obstacles. We can run several
+  (5-10) MPPI updates from the same state $x_0$ — each sampling around the newly updated sequence —
+  before executing $u_0^{\mathrm{new}}$ and shifting the horizon. Once actively controlling the
+  system, one update per cycle is typically enough.
+- **Heuristic seeds:** In cluttered spaces, systems sometimes initialize $\mathbf{u}^{\mathrm{nom}}$
+  from a cheap low-level tracker or analytic curve.
+
+## Temperature Scaling
+
+For fixed costs, as $\lambda \to 0$, the weight concentrates on the minimum-cost rollouts. As
+$\lambda \to \infty$, every rollout receives weight $1/K$; in that limit we're just averaging
+zero-mean perturbations, so with enough samples we barely change the nominal sequence.
+
+It might be tempting to push $\lambda$ as close to zero as possible so we always pick the single
+cheapest sample, but a moderately higher temperature often finds more optimal trajectories in
+practice. Because every rollout contains random Gaussian jitter at every timestep, the single
+best-scoring sample still carries suboptimal noise alongside its good moves; giving weight to
+several competitive rollouts lets that independent noise cancel while the shared beneficial
+direction reinforces, frequently producing an updated plan with lower cost than any individual
+sample in the batch.
+
+For numerical stability, we subtract the minimum cost $\rho = \min_k S_k$ before exponentiating:
+
+$$
+w_k = \frac{\exp\!\bigl(-(S_k - \rho) / \lambda\bigr)}
+           {\sum_{\ell=1}^{K} \exp\!\bigl(-(S_\ell - \rho) / \lambda\bigr)}.
+$$
+
+We've multiplied both numerator and denominator by $\exp(\rho / \lambda)$, so the weights are
+unchanged but the largest exponential is now exactly $1$, even when every original
+$\exp(-S_k / \lambda)$ would have underflowed to zero.
+
+<details class="note-example">
+<summary>Example 1 · Stepping through a rollout by hand </summary>
+<div class="example-body">
+
+Suppose at step $t = 0$ our nominal scalar command is $u_0^{\mathrm{nom}} = 0$, and we draw $K = 3$
+perturbations with the following trajectory costs:
+
+| Rollout $k$ | Perturbation $\delta u_0^k$ | Cost $S_k$ |
+| --- | --- | --- |
+| 1 | $-1.0$ | $10$ |
+| 2 | $+0.5$ | $12$ |
+| 3 | $+1.2$ | $50$ (collision) |
+
+Compute the weights $w_k$ and updated command $u_0^{\mathrm{new}}$ for temperature $\lambda = 2$.
+What happens if we lower the temperature to $\lambda = 0.1$?
+
+<details class="example-answer">
+<summary>Show answer</summary>
+
+The minimum cost is $\rho = 10$, giving shifted costs $S_k - \rho = [0,\, 2,\, 40]$. For
+$\lambda = 2$ we obtain
+
+$$
+\left[\exp\!\left(-\tfrac{S_k - \rho}{2}\right)\right]_{k=1}^{3}
+= [e^{0},\, e^{-1},\, e^{-20}]
+\approx [1.000,\, 0.368,\, 2 \times 10^{-9}].
+$$
+
+Normalizing gives $w \approx [0.731,\, 0.269,\, 0]$. The colliding sample has negligible influence.
+The first two commands pull in opposite directions, giving
+
+$$
+u_0^{\mathrm{new}} = 0 + 0.731(-1.0) + 0.269(+0.5) \approx -0.597.
+$$
+
+If we lower the temperature to $\lambda = 0.1$, then $e^{-2/0.1} = e^{-20} \approx 0$, so
+$w \approx [1, 0, 0]$ and MPPI collapses onto the single cheapest sample
+($u_0^{\mathrm{new}} \approx -1.0$).
+
+</details>
+</div>
+</details>
+
+## Multimodal Trajectory Optimization
+
+In our MPPI update, good candidate trajectories do not always agree on which way to go—one low-cost
+rollout might steer left around an obstacle while another equally good rollout steers right, giving
+perturbations with opposite signs. To see what happens when we blend them, notice that since
+$\sum_{k=1}^{K} w_k = 1$, we can rewrite the update as
+
+$$
+\begin{aligned}
+u_t^{\mathrm{new}}
+&= u_t^{\mathrm{nom}} + \sum_{k=1}^{K} w_k \delta u_t^k \\
+&= \sum_{k=1}^{K} w_k \bigl(u_t^{\mathrm{nom}} + \delta u_t^k\bigr) \\
+&= \boxed{\sum_{k=1}^{K} w_k u_t^k}.
+\end{aligned}
+$$
+
+We're taking a weighted average of the candidate control sequences themselves. Consequently, we may
+never have actually simulated the control sequence we're about to execute.
+
+Consider our original pillar, and suppose we sample just two sequences. For the first second ($10$
+timesteps of $\Delta t = 0.1\,\mathrm{s}$), we command a constant lateral acceleration of
+$-2\,\mathrm{m/s^2}$ in rollout $1$ and $+2\,\mathrm{m/s^2}$ in rollout $2$. At the instant we reach
+the pillar's forward position,
+
+$$
+y_{10}^{1} = \tfrac{1}{2}(-2)(1)^2 = -1\,\mathrm{m}, \qquad
+y_{10}^{2} = \tfrac{1}{2}(+2)(1)^2 = +1\,\mathrm{m}.
+$$
+
+For a required clearance of half a meter, both trajectories pass comfortably on either side. Suppose
+the remaining commands are also mirror images of one another. Under our symmetric cost function the
+two rollouts have identical costs, so $w_1 = w_2 = 0.5$ and
+
+$$
+u_t^{\mathrm{new}} = 0.5\,u_t^1 + 0.5\,u_t^2 = 0.
+$$
+
+Both sampled trajectories avoid the pillar, yet our updated trajectory flies straight through it!
+
+<figure>
+  <img
+    src="/notes/optimal-control/mppi-multimodal-crash.svg"
+    alt="Two symmetric collision-free rollouts steer around a central pillar at y = +1 m and y = -1 m with equal weights w_1 = w_2 = 0.5, while their weighted average control u_t^new = 0 flies straight down the centerline and crashes into the pillar."
+    loading="lazy"
+  />
+</figure>
+
+This is an example of a **nonconvex feasible set**, and MPPI doesn't necessarily handle it well.
+Averaging two collision-free control sequences from distinct *homotopy classes* (paths that cannot
+be smoothly deformed into one another without crossing an obstacle) can produce a collision. More
+generally, low-cost samples cluster around several distinct maneuvers, or *modes*, and a single
+weighted mean can land between them in a high-cost region.
+
+This is a failure mode designers of systems using MPPI must be aware of and handle.
+
+## Let's Experiment!
+
+In our 2D visualizer below, we use an isotropic noise covariance $\Sigma = \sigma^2 I$, giving us
+three knobs to play with: temperature $\lambda$, noise standard deviation $\sigma$, and rollout
+count $K$ (you can also drag the goal ring anywhere on the field). Let's try a few quick
+experiments:
+
+1. **Single Pillar:** Set $\lambda = 0.15$ and hit *Reset*. You might expect a tiny temperature to
+   pick the cleanest path to the goal, yet the quadrotor gets noticeably jerky as it settles in—this
+   is the noise-canceling effect we discussed earlier (with weight collapsed onto a single noisy
+   sample). Now raise $\lambda$ to $6.00$ and reset. Feel the difference? Play around with values in
+   between!
+2. **Slalom:** Switch to *Slalom* with $\lambda = 4.50$ and $\sigma = 2.2$—it gets stuck! With too
+   little noise, rollouts never explore far enough sideways to thread past the obstacles, while a
+   high temperature averages mediocre and colliding trajectories together. Now try $\lambda = 0.15$
+   and $\sigma = 4.5$, hit *Reset*, and see what happens.
+3. **Wide Wall:** Switch to *Wide Wall*. Can you tune the sliders to get the quadrotor reliably past
+   the wall of obstacles? Hmm :D
+
+You can also adjust the position of the goal by clicking and dragging it!
+
+<MppiPlayground />
+
+So how do we actually tune MPPI, and what should we look for?
+
+- Noise $\sigma$ sets how wide we explore. If too small, the rollout fan hugs the current warm
+  start, which is smooth in open space but unable to bend around a new obstacle. If too large, most
+  samples fly off into collisions or erratic maneuvers, starving the update of good trajectories.
+- Temperature $\lambda$ balances selectivity against smoothness. A handy live diagnostic is the
+  effective sample size, $N_{\mathrm{eff}} = 1 / \sum_{k=1}^{K} w_k^2$, shown in the readout bar
+  below the canvas (ranging from $1$ when a single rollout hogs all the weight to $K$ when every
+  rollout is weighted equally):
+  - If $N_{\mathrm{eff}} \approx 1$, $\lambda$ is too low: MPPI chases whichever noisy sample got
+    lucky on that cycle, causing chatter and twitchy tracking (like *Single Pillar* at
+    $\lambda = 0.15$).
+  - If $N_{\mathrm{eff}}$ stays close to $K$, $\lambda$ is too high: good rollouts get diluted by
+    average or colliding ones, and the plan barely budges (like *Slalom* at $\lambda = 4.50$).
+  - A good rule of thumb is to tune $\lambda$ so that $N_{\mathrm{eff}}$ sits at a modest fraction
+    of $K$ so that enough samples to average out per-step noise, yet sharp enough to commit
+    decisively to clear paths.
+- Rollouts $K$ buy variance reduction. Larger $K$ smooths out Monte Carlo noise and raises the odds
+  that some trajectory threads a tight gap, at a linear compute cost. On a GPU, you typically push
+  $K$ as high as your control-loop budget allows, especially whenever a cluttered scene forces you
+  to raise $\sigma$. It is typically strictly better to have more candidate trajectories.
+
+Still, as *Wide Wall* hints, there is a limit to what parameter tuning can fix. Even with well-tuned
+$(\lambda, \sigma, K)$, we're forcing a single nominal control sequence to represent all candidate
+routes. Raising $\sigma$ wide enough to reach around both ends of a wide barrier wastes almost every
+sample in the middle, and averaging the two surviving routes pulls the nominal plan straight back
+into the wall.
+
+## Importance Sampling
+
+At this point you already have the full practical picture of MPPI. If you're curious about one last
+mathematical piece from the original paper, however, stick around! We have one more term in the
+objective function to sort through.
+
+Thus far, we've computed the weight of each candidate control sequence entirely from its trajectory
+cost. In the information-theoretic formulation of MPPI, an additional term involving both the
+nominal control sequence and the sampled perturbations appears inside the score.
+
+### The Optimal Control Distribution
+
+Suppose we start with a *reference distribution* $p(\mathbf{u})$ over control sequences, where each
+control input is drawn independently from a zero-mean Gaussian:
+
+$$
+p(\mathbf{u}) = \prod_{t=0}^{N-1} p_t(u_t), \qquad p_t = \mathcal{N}(0, \Sigma).
+$$
+
+We'd like to construct a new distribution in which control sequences producing low-cost trajectories
+are more probable and those producing high-cost trajectories are less probable. We can accomplish
+this by exponentially reweighting our reference distribution:
+
+$$
+q^\star(\mathbf{u}) = \frac{1}{Z} \exp\!\left(-\frac{J(\mathbf{u})}{\lambda}\right) p(\mathbf{u}),
+$$
+
+where $J(\mathbf{u})$ captures our state trajectory costs and
+$Z = \int \exp(-J(\mathbf{u}) / \lambda)\,p(\mathbf{u})\,d\mathbf{u}$ is a normalizing constant
+ensuring that the density integrates to $1$. This optimal control distribution $q^\star$ arises
+naturally from the information-theoretic optimal control problem, which minimizes expected
+trajectory cost while penalizing deviation from our reference distribution through the KL
+divergence.
+
+We obtain our updated control sequence by computing the mean of $q^\star$:
+
+$$
+\begin{aligned}
+\mathbf{u}^{\mathrm{new}}
+&= \mathbb{E}_{\mathbf{u} \sim q^\star}[\mathbf{u}] \\
+&= \frac{\int \mathbf{u} \exp(-J(\mathbf{u}) / \lambda)\,p(\mathbf{u})\,d\mathbf{u}}
+        {\int \exp(-J(\mathbf{u}) / \lambda)\,p(\mathbf{u})\,d\mathbf{u}} \\
+&= \frac{\mathbb{E}_{\mathbf{u} \sim p}[\mathbf{u} \exp(-J(\mathbf{u}) / \lambda)]}
+        {\mathbb{E}_{\mathbf{u} \sim p}[\exp(-J(\mathbf{u}) / \lambda)]}.
+\end{aligned}
+$$
+
+Drawing $K$ independent samples $\mathbf{u}^1, \ldots, \mathbf{u}^K$ from $p$, writing
+$J_k = J(\mathbf{u}^k)$, and approximating both expectations with their sample averages (canceling
+the $1/K$ factors) gives
+
+$$
+\mathbf{u}^{\mathrm{new}}
+\approx \sum_{k=1}^{K}
+\underbrace{\frac{\exp(-J_k / \lambda)}{\sum_{\ell=1}^{K} \exp(-J_\ell / \lambda)}}_{w_k}
+\mathbf{u}^k.
+$$
+
+We've recovered exactly the softmax-weighted control update we introduced earlier! There's just one
+problem - we haven't been sampling from $p$!
+
+### Sampling Around the Nominal Control Sequence
+
+Recall that our reference distribution draws control inputs around zero. However, if we've already
+spent several iterations optimizing a maneuver around the pillar, why would we throw that away and
+continue sampling around zero? We'd spend most of our computation rediscovering a solution we've
+already found.
+
+Instead, we've been sampling around our current nominal control sequence, giving us a different
+*sampling distribution*:
+
+$$
+r(\mathbf{u}) = \prod_{t=0}^{N-1} r_t(u_t), \qquad r_t = \mathcal{N}(u_t^{\mathrm{nom}}, \Sigma).
+$$
+
+The two distributions serve distinct roles— the reference distribution defines the optimization
+problem, while the sampling distribution determines how efficiently we try to solve it:
+
+| | Reference distribution $p$ | Sampling distribution $r$ |
+| --- | --- | --- |
+| Mean at timestep $t$ | $0$ | $u_t^{\mathrm{nom}}$ |
+| Covariance | $\Sigma$ | $\Sigma$ |
+| Purpose | Defines $q^\star$ alongside $J$ | Determines where we allocate samples |
+| Changes with each update | No | Yes |
+
+How do we compute an expectation under one distribution using samples drawn from another?
+
+Consider the expectation of an arbitrary function $h(x)$ under $p(x)$. Multiplying and dividing the
+integrand by another density $r(x)$ (assuming $r(x) > 0$ wherever $p(x) > 0$) gives
+
+$$
+\begin{aligned}
+\mathbb{E}_{x \sim p}[h(x)]
+&= \int h(x)\,p(x)\,dx \\
+&= \int h(x)\,\frac{p(x)}{r(x)}\,r(x)\,dx \\
+&= \boxed{\mathbb{E}_{x \sim r}\!\left[h(x)\,\frac{p(x)}{r(x)}\right]}.
+\end{aligned}
+$$
+
+This is **importance sampling**. With this, we have changed the distribution from which we draw
+samples without changing the expectation we're trying to compute.
+
+The *importance weight* $p(x)/r(x)$ has an interpretation: if $r(x) > p(x)$, we're sampling that
+region more frequently than the reference distribution would, so we downweight each sample; if
+$r(x) < p(x)$, we upweight it to compensate.
+
+Applying this identity to both expectations in our control update, each candidate's unnormalized
+weight becomes
+
+$$
+\begin{aligned}
+\tilde{w}_k
+&= \exp\!\left(-\frac{J_k}{\lambda}\right) \frac{p(\mathbf{u}^k)}{r(\mathbf{u}^k)} \\
+&= \exp\!\left(-\frac{1}{\lambda}
+   \left[J_k + \lambda \log\frac{r(\mathbf{u}^k)}{p(\mathbf{u}^k)}\right]\right).
+\end{aligned}
+$$
+
+Consequently, we can account for the difference between our two distributions simply by modifying
+our trajectory cost:
+
+$$
+S_k = J_k + \lambda \log\frac{r(\mathbf{u}^k)}{p(\mathbf{u}^k)}.
+$$
+
+### Gaussian Importance Weights
+
+Since both distributions assume independent control inputs across timesteps, the logarithm of their
+joint density ratio decomposes into a sum:
+
+$$
+\log\frac{r(\mathbf{u}^k)}{p(\mathbf{u}^k)}
+= \sum_{t=0}^{N-1} \log\frac{r_t(u_t^k)}{p_t(u_t^k)}.
+$$
+
+Let's evaluate just one of these terms. For readability, let $u = \bar{u} + \delta u$, where
+$\bar{u} = u_t^{\mathrm{nom}}$ and $\delta u = \delta u_t^k$.
+
+Substituting our two Gaussian densities—whose normalizing constants cancel since they share the same
+covariance matrix $\Sigma$—gives
+
+$$
+\begin{aligned}
+\log\frac{r_t(u)}{p_t(u)}
+&= \frac{1}{2} u^\top \Sigma^{-1} u
+ - \frac{1}{2} (u - \bar{u})^\top \Sigma^{-1} (u - \bar{u}) \\
+&= \frac{1}{2} (\bar{u} + \delta u)^\top \Sigma^{-1} (\bar{u} + \delta u)
+ - \frac{1}{2} \delta u^\top \Sigma^{-1} \delta u \\
+&= \frac{1}{2} \bar{u}^\top \Sigma^{-1} \bar{u}
+ + \bar{u}^\top \Sigma^{-1} \delta u.
+\end{aligned}
+$$
+
+Notice that the first term depends entirely on our nominal control input and is therefore identical
+across all $K$ candidates. Recall that adding or subtracting a constant from every softmax input
+leaves the resulting weights unchanged. We can therefore drop the first term. Substituting back our
+original notation and summing over the prediction horizon gives us the effective MPPI trajectory
+cost:
+
+$$
+\boxed{
+S_k = J_k + \lambda \sum_{t=0}^{N-1} (u_t^{\mathrm{nom}})^\top \Sigma^{-1} \delta u_t^k
+}
+$$
+
+From here, we compute our softmax weights and update our nominal control sequence exactly as before.
+
+## References
+
+- Williams, Drews, Goldfain, Rehg, &amp; Theodorou (2018). [Information-Theoretic Model Predictive
+  Control: Theory and Applications to Autonomous Driving](https://arxiv.org/abs/1707.02342) (IEEE
+  Transactions on Robotics). The information-theoretic derivation of MPPI and the role of importance
+  sampling.

@@ -26,3 +26,6 @@ notes/cross-attention-weights.tex public/notes/reinforcement-learning/cross-atte
 notes/attention-source-comparison.tex public/notes/reinforcement-learning/attention-source-comparison.svg
 notes/attention-parallelism.tex public/notes/reinforcement-learning/attention-parallelism.svg
 notes/attention-causal-visibility.tex public/notes/reinforcement-learning/attention-causal-visibility.svg
+notes/mppi-loop.tex public/notes/optimal-control/mppi-loop.svg
+notes/mppi-pillar-setup.tex public/notes/optimal-control/mppi-pillar-setup.svg
+notes/mppi-multimodal-crash.tex public/notes/optimal-control/mppi-multimodal-crash.svg

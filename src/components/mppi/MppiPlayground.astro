@@ -1,0 +1,705 @@
+<figure class="mppi-fig viz" data-mppi-playground aria-label="MPPI Visualizer">
+  <div class="fig-head">
+    <strong>MPPI Visualizer</strong>
+    <div class="viz-seg" role="group" aria-label="Scenario preset">
+      <button type="button" data-scene="pillar" aria-pressed="true">Single Pillar</button>
+      <button type="button" data-scene="slalom" aria-pressed="false">Slalom</button>
+      <button type="button" data-scene="trap" aria-pressed="false">Wide Wall</button>
+    </div>
+  </div>
+
+  <div class="controls-bar">
+    <div class="btn-group">
+      <button type="button" class="act-btn" data-toggle>Pause</button>
+      <button type="button" class="act-btn" data-step>Step</button>
+      <button type="button" class="act-btn" data-reset>Reset</button>
+    </div>
+
+    <div class="sliders">
+      <label class="slider-ctl">
+        <span data-lbl-lam>Temperature λ</span>
+        <output data-out-lam>2.00</output>
+        <input type="range" min="0.15" max="12.0" step="0.15" value="2.00" data-in-lam />
+      </label>
+
+      <label class="slider-ctl">
+        <span data-lbl-sig>Noise σ</span>
+        <output data-out-sig>2.2</output>
+        <input type="range" min="0.6" max="4.5" step="0.1" value="2.2" data-in-sig />
+      </label>
+
+      <label class="slider-ctl">
+        <span data-lbl-k>Rollouts K</span>
+        <output data-out-k>80</output>
+        <input type="range" min="20" max="160" step="10" value="80" data-in-k />
+      </label>
+    </div>
+  </div>
+
+  <canvas data-canvas role="img" aria-label="2D MPPI drone navigation simulation with weighted rollouts"></canvas>
+
+  <dl class="metrics" aria-live="polite">
+    <div class="metric">
+      <dt data-m-neff-lbl>Effective K</dt>
+      <dd data-m-neff>1.0 / 80</dd>
+    </div>
+    <div class="metric">
+      <dt data-m-cost-lbl>Min cost</dt>
+      <dd data-m-cost>0.0</dd>
+    </div>
+    <div class="metric">
+      <dt>Speed</dt>
+      <dd data-m-speed>0.0 m/s</dd>
+    </div>
+    <div class="metric">
+      <dt>To goal</dt>
+      <dd data-m-dist>0.0 m</dd>
+    </div>
+  </dl>
+</figure>
+
+<script>
+  import { fitCanvas, redrawOn, setStatus, theme } from '../../lib/viz';
+
+  interface Obs {
+    x: number;
+    y: number;
+    r: number;
+  }
+
+  interface SceneDef {
+    start: [number, number];
+    goal: [number, number];
+    obstacles: Obs[];
+  }
+
+  const W_WORLD = 16;
+  const H_WORLD = 8.5;
+  const DT = 0.08;
+  const N = 26;
+  const DRAG = 0.55;
+  const MAX_ACC = 7.5;
+  const R_DRONE = 0.28;
+
+  const SCENES: Record<string, SceneDef> = {
+    pillar: {
+      start: [1.6, 4.25],
+      goal: [14.2, 4.25],
+      obstacles: [{ x: 7.8, y: 4.25, r: 1.25 }],
+    },
+    slalom: {
+      start: [1.4, 4.25],
+      goal: [14.5, 4.25],
+      obstacles: [
+        { x: 5.0, y: 5.3, r: 1.05 },
+        { x: 5.0, y: 1.8, r: 0.9 },
+        { x: 8.6, y: 3.1, r: 1.15 },
+        { x: 11.4, y: 5.5, r: 1.0 },
+        { x: 11.6, y: 2.2, r: 0.75 },
+      ],
+    },
+    trap: {
+      start: [1.6, 4.25],
+      goal: [14.2, 4.25],
+      obstacles: [
+        { x: 8.4, y: 4.25, r: 0.95 },
+        { x: 8.4, y: 5.6, r: 0.95 },
+        { x: 8.4, y: 2.9, r: 0.95 },
+        { x: 7.1, y: 6.3, r: 0.85 },
+        { x: 7.1, y: 2.2, r: 0.85 },
+      ],
+    },
+  };
+
+  const randn = () => {
+    let u = 0,
+      v = 0;
+    while (u === 0) u = Math.random();
+    while (v === 0) v = Math.random();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  };
+
+  const clampAcc = (ax: number, ay: number): [number, number] => {
+    const mag = Math.hypot(ax, ay);
+    if (mag > MAX_ACC) {
+      const s = MAX_ACC / mag;
+      return [ax * s, ay * s];
+    }
+    return [ax, ay];
+  };
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-mppi-playground]')) {
+    const cv = root.querySelector<HTMLCanvasElement>('[data-canvas]')!;
+    const toggleBtn = root.querySelector<HTMLButtonElement>('[data-toggle]')!;
+    const stepBtn = root.querySelector<HTMLButtonElement>('[data-step]')!;
+    const resetBtn = root.querySelector<HTMLButtonElement>('[data-reset]')!;
+    const sceneBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-scene]')];
+
+    const lamIn = root.querySelector<HTMLInputElement>('[data-in-lam]')!;
+    const sigIn = root.querySelector<HTMLInputElement>('[data-in-sig]')!;
+    const kIn = root.querySelector<HTMLInputElement>('[data-in-k]')!;
+    const lamOut = root.querySelector<HTMLOutputElement>('[data-out-lam]')!;
+    const sigOut = root.querySelector<HTMLOutputElement>('[data-out-sig]')!;
+    const kOut = root.querySelector<HTMLOutputElement>('[data-out-k]')!;
+
+    const mNeff = root.querySelector<HTMLElement>('[data-m-neff]')!;
+    const mCost = root.querySelector<HTMLElement>('[data-m-cost]')!;
+    const mSpeed = root.querySelector<HTMLElement>('[data-m-speed]')!;
+    const mDist = root.querySelector<HTMLElement>('[data-m-dist]')!;
+
+    setStatus(root.querySelector<HTMLElement>('[data-lbl-lam]')!, 'Temp $\\lambda$');
+    setStatus(root.querySelector<HTMLElement>('[data-lbl-sig]')!, 'Noise $\\sigma$');
+    setStatus(root.querySelector<HTMLElement>('[data-lbl-k]')!, 'Rollouts $K$');
+    setStatus(root.querySelector<HTMLElement>('[data-m-neff-lbl]')!, '$N_{\\mathrm{eff}}$');
+    setStatus(root.querySelector<HTMLElement>('[data-m-cost-lbl]')!, '$S_{\\min}$');
+
+    let sceneKey = 'pillar';
+    let running = true;
+    let visible = true;
+    let lambda = Number(lamIn.value);
+    let sigma = Number(sigIn.value);
+    let K = Number(kIn.value);
+
+    let px = 0,
+      py = 0,
+      vx = 0,
+      vy = 0;
+    let gx = 14.2,
+      gy = 4.25;
+    let obstacles: Obs[] = [];
+    let uNom: [number, number][] = [];
+    let trail: [number, number][] = [];
+    let rollouts: { pts: [number, number][]; cost: number; weight: number; hit: boolean }[] = [];
+    let nomPts: [number, number][] = [];
+    let lastNeff = 1;
+    let lastMinCost = 0;
+    let draggingGoal = false;
+
+    const reset = (keepGoal = false) => {
+      const s = SCENES[sceneKey];
+      px = s.start[0];
+      py = s.start[1];
+      vx = 0;
+      vy = 0;
+      if (!keepGoal) {
+        gx = s.goal[0];
+        gy = s.goal[1];
+      }
+      obstacles = s.obstacles.map((o) => ({ ...o }));
+      uNom = Array.from({ length: N }, () => [0, 0]);
+      trail = [[px, py]];
+      runMppiStep(false);
+    };
+
+    const evalRollout = (
+      x0: number,
+      y0: number,
+      vx0: number,
+      vy0: number,
+      uSeq: [number, number][],
+    ) => {
+      let x = x0,
+        y = y0,
+        uvx = vx0,
+        uvy = vy0;
+      let cost = 0;
+      let hit = false;
+      const pts: [number, number][] = [[x, y]];
+      for (let t = 0; t < N; t++) {
+        const [ax, ay] = clampAcc(uSeq[t][0], uSeq[t][1]);
+        uvx += (ax - DRAG * uvx) * DT;
+        uvy += (ay - DRAG * uvy) * DT;
+        x += uvx * DT;
+        y += uvy * DT;
+        pts.push([x, y]);
+
+        const distGoal = Math.hypot(x - gx, y - gy);
+        cost += 0.42 * distGoal + 0.012 * (ax * ax + ay * ay);
+
+        if (x < 0.35 || x > W_WORLD - 0.35 || y < 0.35 || y > H_WORLD - 0.35) {
+          cost += 45;
+          hit = true;
+        }
+
+        for (const o of obstacles) {
+          const clearance = Math.hypot(x - o.x, y - o.y) - (o.r + R_DRONE);
+          if (clearance < 0) {
+            cost += 120;
+            hit = true;
+          } else if (clearance < 0.65) {
+            cost += 18 * Math.exp(-4.5 * clearance);
+          }
+        }
+      }
+      const termDist = Math.hypot(x - gx, y - gy);
+      cost += 3.8 * termDist + (termDist < 1.2 ? 0.6 * (uvx * uvx + uvy * uvy) : 0);
+      return { pts, cost, hit };
+    };
+
+    const runMppiStep = (advanceRobot: boolean) => {
+      const epsAll: [number, number][][] = [];
+      const costs: number[] = [];
+      const nextRollouts: typeof rollouts = [];
+
+      for (let k = 0; k < K; k++) {
+        const eps: [number, number][] = [];
+        const uPert: [number, number][] = [];
+        let ex = randn() * sigma;
+        let ey = randn() * sigma;
+        for (let t = 0; t < N; t++) {
+          ex = 0.65 * ex + 0.76 * randn() * sigma;
+          ey = 0.65 * ey + 0.76 * randn() * sigma;
+          eps.push([ex, ey]);
+          uPert.push([uNom[t][0] + ex, uNom[t][1] + ey]);
+        }
+        const res = evalRollout(px, py, vx, vy, uPert);
+        epsAll.push(eps);
+        costs.push(res.cost);
+        nextRollouts.push({ pts: res.pts, cost: res.cost, weight: 0, hit: res.hit });
+      }
+
+      const rho = Math.min(...costs);
+      let eta = 0;
+      const rawW = costs.map((c) => {
+        const w = Math.exp(-(c - rho) / Math.max(0.01, lambda));
+        eta += w;
+        return w;
+      });
+      const weights = rawW.map((w) => (eta > 1e-12 ? w / eta : 1 / K));
+      let sumW2 = 0;
+      for (let k = 0; k < K; k++) {
+        nextRollouts[k].weight = weights[k];
+        sumW2 += weights[k] * weights[k];
+      }
+      lastNeff = sumW2 > 0 ? 1 / sumW2 : 1;
+      lastMinCost = rho;
+
+      for (let t = 0; t < N; t++) {
+        let dux = 0,
+          duy = 0;
+        for (let k = 0; k < K; k++) {
+          dux += weights[k] * epsAll[k][t][0];
+          duy += weights[k] * epsAll[k][t][1];
+        }
+        const [ax, ay] = clampAcc(uNom[t][0] + dux, uNom[t][1] + duy);
+        uNom[t] = [ax, ay];
+      }
+
+      const nomRes = evalRollout(px, py, vx, vy, uNom);
+      nomPts = nomRes.pts;
+      rollouts = nextRollouts;
+
+      if (advanceRobot) {
+        const [ax0, ay0] = clampAcc(uNom[0][0], uNom[0][1]);
+        vx += (ax0 - DRAG * vx) * DT;
+        vy += (ay0 - DRAG * vy) * DT;
+        let nx = px + vx * DT;
+        let ny = py + vy * DT;
+
+        for (const o of obstacles) {
+          const dx = nx - o.x;
+          const dy = ny - o.y;
+          const d = Math.hypot(dx, dy);
+          const minD = o.r + R_DRONE;
+          if (d < minD && d > 1e-6) {
+            nx = o.x + (dx / d) * minD;
+            ny = o.y + (dy / d) * minD;
+            vx *= 0.2;
+            vy *= 0.2;
+          }
+        }
+        px = Math.max(R_DRONE, Math.min(W_WORLD - R_DRONE, nx));
+        py = Math.max(R_DRONE, Math.min(H_WORLD - R_DRONE, ny));
+        trail.push([px, py]);
+        if (trail.length > 260) trail.shift();
+
+        uNom.shift();
+        uNom.push([0, 0]);
+      }
+    };
+
+    const getTransform = (width: number, height: number) => {
+      const pad = 14;
+      const sx = (width - 2 * pad) / W_WORLD;
+      const sy = (height - 2 * pad) / H_WORLD;
+      const scale = Math.min(sx, sy);
+      const ox = (width - W_WORLD * scale) / 2;
+      const oy = (height - H_WORLD * scale) / 2;
+      return {
+        scale,
+        toX: (wx: number) => ox + wx * scale,
+        toY: (wy: number) => oy + (H_WORLD - wy) * scale,
+        fromX: (cx: number) => (cx - ox) / scale,
+        fromY: (cy: number) => H_WORLD - (cy - oy) / scale,
+      };
+    };
+
+    const draw = () => {
+      if (cv.clientWidth < 40) return;
+      const t = theme();
+      const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+      const H = Math.min(340, Math.max(240, Math.round(cv.clientWidth * 0.52)));
+      const { ctx, width } = fitCanvas(cv, H);
+      const tr = getTransform(width, H);
+
+      ctx.strokeStyle = t.line;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tr.toX(0), tr.toY(H_WORLD), W_WORLD * tr.scale, H_WORLD * tr.scale);
+
+      ctx.strokeStyle = t.line;
+      ctx.globalAlpha = 0.45;
+      for (let gxLine = 2; gxLine < W_WORLD; gxLine += 2) {
+        const x = Math.round(tr.toX(gxLine)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(x, tr.toY(H_WORLD));
+        ctx.lineTo(x, tr.toY(0));
+        ctx.stroke();
+      }
+      for (let gyLine = 2; gyLine < H_WORLD; gyLine += 2) {
+        const y = Math.round(tr.toY(gyLine)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(tr.toX(0), y);
+        ctx.lineTo(tr.toX(W_WORLD), y);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      const maxW = Math.max(...rollouts.map((r) => r.weight), 1e-6);
+      const sorted = [...rollouts].sort((a, b) => a.weight - b.weight);
+
+      const teal = dark ? '#2dd4bf' : '#0d9488';
+      const purple = dark ? '#b29ddd' : '#7964ad';
+      const coral = '#e05a47';
+
+      for (const r of sorted) {
+        const normW = r.weight / maxW;
+        ctx.beginPath();
+        r.pts.forEach(([x, y], i) => {
+          const sx = tr.toX(x),
+            sy = tr.toY(y);
+          if (i === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        if (r.hit && normW < 0.05) {
+          ctx.strokeStyle = coral;
+          ctx.globalAlpha = dark ? 0.14 : 0.16;
+          ctx.lineWidth = 1;
+        } else {
+          ctx.strokeStyle = normW > 0.18 ? teal : t.muted;
+          ctx.globalAlpha = Math.min(0.88, 0.08 + 0.8 * Math.pow(normW, 0.55));
+          ctx.lineWidth = 1 + 1.8 * normW;
+        }
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      if (trail.length > 1) {
+        ctx.beginPath();
+        trail.forEach(([x, y], i) => {
+          const sx = tr.toX(x),
+            sy = tr.toY(y);
+          if (i === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.strokeStyle = t.fg;
+        ctx.globalAlpha = 0.45;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+      }
+
+      if (nomPts.length > 1) {
+        ctx.beginPath();
+        nomPts.forEach(([x, y], i) => {
+          const sx = tr.toX(x),
+            sy = tr.toY(y);
+          if (i === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.strokeStyle = purple;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      for (const o of obstacles) {
+        const ox = tr.toX(o.x),
+          oy = tr.toY(o.y),
+          rad = o.r * tr.scale;
+        ctx.beginPath();
+        ctx.arc(ox, oy, rad, 0, Math.PI * 2);
+        ctx.fillStyle = dark ? 'rgba(224,90,71,0.18)' : 'rgba(224,90,71,0.14)';
+        ctx.fill();
+        ctx.strokeStyle = coral;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+
+      const gsx = tr.toX(gx),
+        gsy = tr.toY(gy);
+      ctx.beginPath();
+      ctx.arc(gsx, gsy, 11, 0, Math.PI * 2);
+      ctx.strokeStyle = teal;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(gsx, gsy, 4, 0, Math.PI * 2);
+      ctx.fillStyle = teal;
+      ctx.fill();
+      ctx.font = `10px ${t.mono}`;
+      ctx.fillStyle = t.muted;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('GOAL', gsx, gsy - 14);
+
+      const dsx = tr.toX(px),
+        dsy = tr.toY(py);
+      const speed = Math.hypot(vx, vy);
+      const heading = speed > 0.15 ? Math.atan2(-vy, vx) : 0;
+      ctx.save();
+      ctx.translate(dsx, dsy);
+      ctx.rotate(heading);
+      ctx.beginPath();
+      ctx.arc(0, 0, R_DRONE * tr.scale, 0, Math.PI * 2);
+      ctx.fillStyle = t.fg;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(R_DRONE * tr.scale * 0.3, 0);
+      ctx.lineTo(R_DRONE * tr.scale * 1.35, 0);
+      ctx.strokeStyle = purple;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+
+      const distToGoal = Math.hypot(px - gx, py - gy);
+      mNeff.textContent = `${lastNeff.toFixed(1)} / ${K}`;
+      mCost.textContent = lastMinCost.toFixed(1);
+      mSpeed.textContent = `${speed.toFixed(1)} m/s`;
+      mDist.textContent = `${distToGoal.toFixed(1)} m`;
+    };
+
+    const pointerPos = (e: PointerEvent) => {
+      const rect = cv.getBoundingClientRect();
+      const tr = getTransform(cv.clientWidth, cv.clientHeight);
+      return { wx: tr.fromX(e.clientX - rect.left), wy: tr.fromY(e.clientY - rect.top) };
+    };
+
+    cv.addEventListener('pointerdown', (e) => {
+      const { wx, wy } = pointerPos(e);
+      if (Math.hypot(wx - gx, wy - gy) < 1.3) {
+        draggingGoal = true;
+        cv.setPointerCapture(e.pointerId);
+      } else {
+        gx = Math.max(0.6, Math.min(W_WORLD - 0.6, wx));
+        gy = Math.max(0.6, Math.min(H_WORLD - 0.6, wy));
+        if (!running) {
+          runMppiStep(false);
+          draw();
+        }
+      }
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (!draggingGoal) return;
+      const { wx, wy } = pointerPos(e);
+      gx = Math.max(0.6, Math.min(W_WORLD - 0.6, wx));
+      gy = Math.max(0.6, Math.min(H_WORLD - 0.6, wy));
+      if (!running) {
+        runMppiStep(false);
+        draw();
+      }
+    });
+    cv.addEventListener('pointerup', () => {
+      draggingGoal = false;
+    });
+
+    sceneBtns.forEach((btn) =>
+      btn.addEventListener('click', () => {
+        sceneKey = btn.dataset.scene!;
+        sceneBtns.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+        reset(false);
+        draw();
+      }),
+    );
+
+    toggleBtn.addEventListener('click', () => {
+      running = !running;
+      toggleBtn.textContent = running ? 'Pause' : 'Play';
+    });
+    stepBtn.addEventListener('click', () => {
+      running = false;
+      toggleBtn.textContent = 'Play';
+      runMppiStep(true);
+      draw();
+    });
+    resetBtn.addEventListener('click', () => {
+      reset(false);
+      draw();
+    });
+
+    lamIn.addEventListener('input', () => {
+      lambda = Number(lamIn.value);
+      lamOut.value = lambda.toFixed(2);
+      if (!running) {
+        runMppiStep(false);
+        draw();
+      }
+    });
+    sigIn.addEventListener('input', () => {
+      sigma = Number(sigIn.value);
+      sigOut.value = sigma.toFixed(1);
+      if (!running) {
+        runMppiStep(false);
+        draw();
+      }
+    });
+    kIn.addEventListener('input', () => {
+      K = Number(kIn.value);
+      kOut.value = String(K);
+      if (!running) {
+        runMppiStep(false);
+        draw();
+      }
+    });
+
+    new IntersectionObserver((entries) => {
+      visible = entries[0]?.isIntersecting ?? true;
+    }).observe(root);
+
+    let lastTs = 0;
+    const tick = (ts: number) => {
+      if (running && visible && ts - lastTs > 65) {
+        lastTs = ts;
+        const dist = Math.hypot(px - gx, py - gy);
+        runMppiStep(dist > 0.32 || Math.hypot(vx, vy) > 0.3);
+        draw();
+      }
+      requestAnimationFrame(tick);
+    };
+
+    reset(false);
+    draw();
+    redrawOn(cv, draw);
+    requestAnimationFrame(tick);
+  }
+</script>
+
+<style>
+  .mppi-fig {
+    font-family: var(--sans);
+  }
+  .fig-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.85rem;
+    font-size: 0.86rem;
+  }
+  .controls-bar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.7rem 1rem;
+    margin-bottom: 0.85rem;
+  }
+  .btn-group {
+    display: inline-flex;
+    gap: 0.35rem;
+  }
+  .act-btn {
+    padding: 0.34rem 0.7rem;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.78rem;
+    cursor: pointer;
+    min-width: 3.4rem;
+  }
+  .act-btn:hover {
+    border-color: var(--accent);
+  }
+  .sliders {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem 0.9rem;
+  }
+  .slider-ctl {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.15rem 0.45rem;
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    color: var(--muted);
+    min-width: 0;
+  }
+  .slider-ctl span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .slider-ctl output {
+    width: 3.2rem;
+    min-width: 0;
+    text-align: right;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  .slider-ctl input[type='range'] {
+    grid-column: 1 / -1;
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+    margin: 0;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    cursor: crosshair;
+    touch-action: none;
+  }
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin: 0.85rem 0 0;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--line);
+  }
+  .metric {
+    min-width: 0;
+  }
+  .metric dt {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .metric dd {
+    margin: 0.15rem 0 0;
+    font-family: var(--mono);
+    font-size: 0.82rem;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @media (max-width: 620px) {
+    .controls-bar {
+      grid-template-columns: 1fr;
+    }
+    .sliders {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .metrics {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+</style>

@@ -60,4 +60,13 @@ export default defineConfig({
     shikiConfig: { themes: { light: 'github-light', dark: 'github-dark' } },
   },
   integrations: [mdx()],
+  vite: {
+    server: {
+      watch: {
+        ignored: ['**/dist/**', '**/.astro/dev.log'],
+        useFsEvents: false,
+        interval: 400,
+      },
+    },
+  },
 });

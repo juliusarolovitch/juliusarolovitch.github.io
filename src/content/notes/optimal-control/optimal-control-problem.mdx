@@ -1,0 +1,119 @@
+---
+title: The Optimal Control Problem
+updated: 2026-12-23
+hidden: false
+order: 1
+presentation: illustrated
+---
+
+## Anticipatory Control
+
+Robotic systems rarely get to plan once and follow a fixed path. A quadrotor darting through a
+forest, or a car sliding along loose gravel, has to continually revise its controls as new obstacles
+appear and small tracking errors accumulate. Classical feedback control handles a wide class of
+stabilization tasks well, but struggles when a robot must balance multiple, competing objectives -
+such as speed, clearance from obstacles, and smoothness - while anticipating how the current
+timestep's action shapes its trajectory a second from now rather than reacting myopically.
+
+Consider a quadrotor flying toward a goal at $5\,\mathrm{m/s}$. Suppose we detect a pillar
+$5\,\mathrm{m}$ directly ahead of us. If we maintain our current velocity, we'll reach the pillar in
+a second. We'd like to start maneuvering around it now, even though we have plenty of clearance at
+our current position.
+
+For simplicity, let's assume we maintain a constant forward velocity and can directly command a
+lateral acceleration $u_t$. Our lateral position $y_t$ and lateral velocity $v_t$ evolve according
+to
+
+$$
+y_{t+1} = y_t + v_t \Delta t + \tfrac{1}{2} u_t \Delta t^2, \qquad
+v_{t+1} = v_t + u_t \Delta t,
+$$
+
+where we hold $u_t$ constant over the discrete timestep $\Delta t$.
+
+Starting from $y_0 = v_0 = 0$, let's apply a lateral acceleration of $u_0 = 2\,\mathrm{m/s^2}$ for
+$\Delta t = 0.1\,\mathrm{s}$. Our new position and velocity are
+
+$$
+y_1 = 0.01\,\mathrm{m}, \qquad v_1 = 0.2\,\mathrm{m/s}.
+$$
+
+We've displaced ourselves by a centimeter. If we now set $u_1 = 0$, how far do we move laterally
+over the next timestep?
+
+$$
+y_2 = y_1 + v_1 \Delta t = 0.01 + 0.02 = 0.03\,\mathrm{m}.
+$$
+
+Interestingly, we move twice as far during the timestep in which we command zero acceleration! The
+effect of our first control input persists through the velocity component of our state.
+Consequently, to evaluate how useful $u_0$ was in avoiding the pillar, we'd like to look at the
+trajectory it produces in conjunction with our subsequent control inputs.
+
+## Finite-Horizon Optimal Control
+
+More generally, suppose we have a state $x_t \in \mathbb{R}^{n_x}$, a control input
+$u_t \in \mathbb{R}^{n_u}$, and a discrete-time dynamics model
+
+$$
+x_{t+1} = f(x_t, u_t).
+$$
+
+In our example, $x_t = (y_t, v_t) \in \mathbb{R}^2$ and $u_t \in \mathbb{R}$ is a scalar. We already
+know our forward position at each timestep from our constant forward velocity.
+
+Given an initial state $x_0$ and a sequence of $N$ control inputs
+$\mathbf{u} = (u_0, \ldots, u_{N-1})$, we can repeatedly apply $f$ to predict the resulting states
+$x_1, \ldots, x_N$. We call this a **rollout**. The duration $T = N \Delta t$ is our **prediction
+horizon**.
+
+To score a rollout, we split the total objective into two pieces: a **running cost**
+$q_t(x_t, u_t)$, charged at every step $t = 0, \ldots, N - 1$ to evaluate how the trajectory behaves
+along the way (such as staying clear of obstacles and keeping control effort small), and a
+**terminal cost** $\phi(x_N)$, charged once at the end of the horizon to penalize leaving the system
+in a poor final state (for example, ending up further from the goal than we started).
+
+In our pillar example, suppose we want to penalize proximity to the pillar and excessive control
+effort throughout the trajectory, and return to our original line of flight with zero lateral
+velocity by the end of the horizon. Letting $d_t$ denote our distance to the pillar's centerline and
+$r$ the required clearance, we could use
+
+$$
+q_t(x_t, u_t) = C\,\mathbf{1}\{d_t < r\} + R u_t^2, \qquad
+\phi(x_N) = Q_y y_N^2 + Q_v v_N^2,
+$$
+
+where $C, R, Q_y, Q_v > 0$ are positive weights and the indicator $\mathbf{1}\{d_t < r\}$ equals $1$
+when $d_t < r$ and $0$ otherwise. We index $q_t$ by time since our forward position changes with
+$t$; if we include forward position in $x_t$, we can compute the same distance directly from the
+state.
+
+Our **finite-horizon optimal control problem** is then
+
+$$
+\begin{aligned}
+\mathbf{u}^\star &= \arg\min_{\mathbf{u}}
+\underbrace{\left[\sum_{t=0}^{N-1} q_t(x_t, u_t) + \phi(x_N)\right]}_{J(\mathbf{u})} \\
+\text{subject to}\quad & x_{t+1} = f(x_t, u_t), \qquad u_t \in \mathcal{U},
+\end{aligned}
+$$
+
+where $\mathcal{U} \subseteq \mathbb{R}^{n_u}$ is the set of admissible inputs and $x_0$ is the
+given initial state. Notice that once we've specified $\mathbf{u}$, our dynamics $f$ determine every
+state appearing in $J(\mathbf{u})$.
+
+## Receding-Horizon Control
+
+We could apply the entire sequence $\mathbf{u}^\star$ open loop. However, this would not be robust
+to disturbances; the system may not track the controls perfectly, may be sideswept by wind, etc. It
+would also not adapt to changes in the environment or our perception of it, such as a new obstacle
+popping up into view.
+
+Instead, we can apply just the first step of the optimized trajectory $u_0^\star$, measure our new
+state, and solve the same $N$-step optimization problem again. If we initially optimized inputs for
+timesteps $0, \ldots, N - 1$, we're now optimizing inputs for timesteps $1, \ldots, N$.
+
+This process is **model predictive control (MPC)**. Although each optimization produces an open-loop
+sequence of controls, repeatedly solving it from the latest state estimate gives us a closed-loop
+controller that responds to changes in the vehicle state and information about the environment
+captured in the optimization objective.

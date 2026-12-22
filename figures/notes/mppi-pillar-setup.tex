@@ -1,0 +1,69 @@
+\documentclass[border=12pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,tikz}
+\usetikzlibrary{arrows.meta}
+\tikzset{
+  arr/.style={-{Latex[length=1.9mm]},line width=1.05pt},
+  axis/.style={-{Latex[length=1.7mm]},line width=0.8pt,draw=gray!80},
+  note/.style={font=\scriptsize,text=gray,align=center}
+}
+\begin{document}
+\begin{tikzpicture}
+
+% ================= LEFT: Top-down pillar scenario =================
+% Centerline
+\draw[dashed,gray!40,line width=0.6pt] (0.2,0) -- (5.2,0);
+
+% Clearance ring & pillar
+\draw[dashed,red!65,fill=red!6,line width=0.75pt] (2.8,0) circle (0.88);
+\draw[draw=gray!80,fill=gray!25,line width=0.85pt] (2.8,0) circle (0.44);
+\node[font=\scriptsize\bfseries,text=gray!95] at (2.8,0) {pillar};
+
+% Radius r indicator on clearance ring (upper right, clear of pillar text)
+\draw[-{Latex[length=1.4mm]},red!80,line width=0.7pt] (3.11,0.31) -- (3.42,0.62)
+  node[above right=-1pt,font=\scriptsize,text=red!85]{$r$};
+
+% Subtle candidate steering trajectory around the pillar
+\draw[arr,draw=green,dashed]
+  (0.32,0.04) .. controls (1.3,0.18) and (1.8,1.35) .. (2.8,1.35)
+              .. controls (3.8,1.35) and (4.3,0.18) .. (5.05,0.05);
+
+% Lateral control arrow at quadrotor
+\draw[{Latex[length=1.6mm]}-{Latex[length=1.6mm]},draw=blue,line width=0.95pt] (0.2,-0.78) -- (0.2,0.78);
+\node[font=\scriptsize,text=blue,anchor=east] at (0.06,0.52) {$u_t$};
+
+% Start & Goal markers
+\fill[black] (0.2,0) circle (2.5pt);
+\node[font=\scriptsize\bfseries,anchor=east] at (0.02,0) {Start};
+
+\draw[draw=black,line width=0.95pt] (5.2,0) circle (3.8pt);
+\fill[black] (5.2,0) circle (1.4pt);
+\node[font=\scriptsize\bfseries,anchor=west] at (5.38,0) {Goal};
+
+% ================= RIGHT: Step-function collision penalty =================
+\begin{scope}[shift={(7.1,-0.95)}]
+  % Axes
+  \draw[axis] (0,0) -- (4.3,0) node[right=2pt,font=\scriptsize,text=gray]{$d_t$};
+  \draw[axis] (0,0) -- (0,2.35) node[above=2pt,font=\scriptsize,text=gray]{penalty};
+
+  % Discontinuity guide at d_t = r
+  \draw[dotted,gray!65,line width=0.75pt] (1.65,0) -- (1.65,1.65);
+  \node[font=\scriptsize,text=gray,anchor=north] at (1.65,-0.08) {$r$};
+  \node[font=\scriptsize,text=red,anchor=east] at (-0.08,1.65) {$C$};
+
+  % Flat high cost for d_t < r (red)
+  \draw[red,line width=1.6pt] (0,1.65) -- (1.58,1.65);
+  \draw[red,fill=white,line width=1.0pt] (1.65,1.65) circle (2.2pt);
+  \node[font=\scriptsize,text=red!85,anchor=south] at (0.82,1.76) {slope $= 0$};
+
+  % Flat zero cost for d_t >= r (green)
+  \draw[green,line width=1.6pt] (1.65,0) -- (4.0,0);
+  \fill[green] (1.65,0) circle (2.2pt);
+  \node[font=\scriptsize,text=green,anchor=south] at (2.88,0.16) {slope $= 0$};
+
+  % Equation label at top right
+  \node[font=\scriptsize,text=gray,anchor=south] at (2.6,1.9) {$C\,\mathbf{1}\{d_t < r\}$};
+\end{scope}
+
+\end{tikzpicture}
+\end{document}
